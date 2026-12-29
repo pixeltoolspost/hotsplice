@@ -180,10 +180,6 @@ Follow the [agent setup guide](docs/AGENT-SETUP.md#first-approved-fix). MCP repa
 
 Found a bug or have an idea? [Open an issue](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) or email [jason@pixeltoolspost.com](mailto:jason@pixeltoolspost.com). Share only non-confidential details. Keep client footage out of reports.
 
-Appreciate this project? Love what we’re doing?
-
-<a href="https://buymeacoffee.com/pixeltools"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="45"></a>
-
 ## Contributing
 
 You don't have to write code to help. Tell us about a master Hot/Splice refused, or a delivery format you need, and that shapes what gets built next. For code, read [Contributing](CONTRIBUTING.md) before you start.
