@@ -201,3 +201,5 @@ Mac, macOS, ProRes and QuickTime are trademarks of Apple Inc. Windows is a trade
 PixelTools is not affiliated with, endorsed by or sponsored by these companies.
 
 Created and maintained by Jason Bowdach ([@jbowdach](https://github.com/jbowdach)). Made by PixelTools.
+
+<p align="center"><a href="https://buymeacoffee.com/pixeltools"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="130"></a></p>
