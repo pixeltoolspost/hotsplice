@@ -23,6 +23,28 @@ A terminal is a window where you type commands. You only need it twice: once to 
 
 If something doesn't work, run `hotsplice-agent doctor` in the folder and tell Claude what it says.
 
+## Things to ask Claude
+
+Copy one of these and change the file names and timecodes.
+
+**Before you export a fix**
+
+> Look at master.mov and tell me exactly how to export my fix so it matches.
+
+**One bad shot or title**
+
+> Check fix.mov against master.mov. If they match, replace the frames starting at 01:00:12:00 and save it as master_v2.mov.
+
+**A list of client notes**
+
+> Here are my notes with timecodes, and a fix file for each. Plan them all into one new master.
+
+**Before you send it**
+
+> Verify master_v2.mov, tell me what changed, and list the joins I should watch.
+
+A list of fixes works on MOV masters, with up to 32. MXF takes one fix at a time.
+
 ## What you need
 
 - Hot/Splice, [installed](INSTALL.md) outside your media folder.
