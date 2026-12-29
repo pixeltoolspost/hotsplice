@@ -3,11 +3,10 @@
 Run `hotsplice help shorthand` for quick examples. Use the forms here in the
 CLI or guided mode. Hot/Splice shows the resolved range before a shorthand
 write. In the guide, review the range and type `yes` to confirm. In the CLI,
-add `--dry-run` to review without writing. A real CLI write emits the
-resolved edit on stderr before staging, as a `resolved_edit` event with
-`--json`. The echo includes full timecode wherever the linked clock covers
-the position. Frame indices start at zero and track and channel numbers
-start at one.
+add `--dry-run` to review without writing. When you do write, the CLI prints
+the exact edit first, with full timecode where the master has it. With
+`--json`, it's a `resolved_edit` event on stderr. Frames count from zero.
+Tracks and channels count from one.
 
 | Entry | Meaning |
 | --- | --- |
@@ -20,14 +19,14 @@ start at one.
 | `35mm4p:12ft8f` | 12 feet and 8 frames of 35 mm four-perf footage, or 200 frames from the displayed head. This form requires exact 24 fps and a remainder of 0–15 frames. |
 | `--in 72 --out 95`, `--in 72 --dur 24f` | Picture marks with an **inclusive** Out, or a positive duration. Also `--mark-in`, `--mark-out`, `--record-in`, `--record-out` and `--duration`. The saved plan still stores an exclusive end. |
 | `--source-in 2`, `--donor-in 2` | Start the donor at its frame 2, skipping two frames of head handles. The record marks refer to the master. Source In uses the donor's own clock and defaults to frame zero. The selected length determines how much tail material is excluded. |
-| `--track V1` | Select the MOV's sole supported picture track in a splice or a marked plan. |
+| `--track V1` | Name the master's one picture track in a splice or a marked plan. |
 | `-map-a A2.1-2=A1.1-2`, `--map A2=A1` | Route from donor on the right to master on the left. Numbered slots work without speaker metadata. Whole-track routing requires equal declared speaker order. |
 | `--map A1-A4=A1-A4` | Match equally sized ascending ranges of whole audio tracks, one track at a time. Each pair must pass the ordinary whole-track checks. |
 | `--map A2.L=A1.L,A2.R=A1.R` | Route speakers by their declared labels. Use the exact labels shown by `describe`, such as `L`, `R`, `C`, `LFE`, `Ls`, `Rs`, `Lrs` and `Rrs`. An absent or repeated label requires numbered slots. |
 | `A2.LR=A1.LR`, `A2.stereo=A1.stereo` | `LR` selects the declared L/R pair in any layout. `stereo` requires a declared two-channel L/R track. |
 | `A2.5.1=A1.5.1`, `A2.7.1=A1.7.1` | Match declared speakers across differing physical orders. `5.1` requires L, R, C, LFE, Ls, Rs. `7.1` also requires Lrs, Rrs. For other speaker sets, name the individual speakers or use numbered slots. |
 | `tc`, `desc`, `check` | Short names for `timecode`, `describe` and `check-donor`. |
-| `patch`, `overwrite`, `drop-in`, `punch-in` | The first three select picture splice. `punch-in` selects the PCM audio operation. Both operations replace a range in a fresh output movie. `--at` is also accepted for `-at`. |
+| `patch`, `overwrite`, `drop-in`, `punch-in` | The first three select picture splice. `punch-in` selects the PCM audio operation. Both replace a range and write a new movie. `--at` also works for `-at`, and `--map` for `-map-a`. |
 
 ```sh
 hotsplice tc master.mov tc:1.03.
@@ -37,7 +36,7 @@ hotsplice punch-in -i master.mov -audio dialogue.wav --map A2.LR=A1.LR --at head
 ```
 
 In guided mode, enter a single position such as `head+12` or a picture range
-such as `in 72 out 95` or `in 72 dur 24f source-in 2`. For a MOV fix, the
+such as `in 72 out 95` or `in 72 dur 24f source-in 2`. If the fix is a movie, the
 operation prompt also accepts `V1`, `patch`, `overwrite`, `drop-in` and
 `punch-in`. For PCM, the map prompt accepts the same routes as the CLI. A
 position entered as `sample 48000` still selects an audio sample.

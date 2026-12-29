@@ -1,12 +1,12 @@
 # Managed Hot/Splice approval
 
-Hot/Splice uses typed terminal approval. This page documents the optional managed component for developers.
+Hot/Splice 0.10.0 uses [typed terminal approval](AGENT-SETUP.md#how-approval-works). The downloads don't include managed approval, which replaces the typed answer with Touch ID or Windows Hello. This page is for developers and administrators who build and sign it themselves.
 
-Picture fixes can run with typed terminal confirmation. Linux and installs without the managed helper use that workflow. A process with unrestricted access to your account can answer the typed challenge or change the approval database. Use a sandboxed agent or an MCP-only client and keep native write commands, the approval database and client configuration out of its reach.
+Linux and installs without the managed helper use typed confirmation. A process with unrestricted access to your account can answer the typed challenge or change the approval database. Use a sandboxed agent or an MCP-only client and keep native write commands, the approval database and client configuration out of its reach.
 
 On a managed macOS or Windows installation, run the approval command returned by your agent in a separate local terminal. Hot/Splice shows the master, donor, inclusive frames and available timecode, retained master audio, destination and verification mode. Review the details and continue to the system prompt. macOS uses Touch ID or the device password, as offered by the system. Windows uses Windows Hello. The agent can then submit the approved plan ID through MCP.
 
-A managed installation with a missing enrollment, an unavailable authenticator or no supported local desktop session refuses approval. It does not switch to typed confirmation. Try on the enrolled device in a local desktop session or ask your administrator to check enrollment. If you need to work on a terminal-only installation, use a separate installation without the helper and keep the agent confined. Existing typed approvals cannot be used in managed mode. Create a new plan for system approval.
+A managed installation with a missing enrollment, an unavailable authenticator or no supported local desktop session refuses approval. It does not switch to typed confirmation. Try on the enrolled device in a local desktop session or ask your administrator to check enrollment. If you need to work on a terminal-only installation, use a separate installation without the helper and keep the agent confined. Existing typed approvals cannot be used in managed mode. Create a new plan for system approval. As with typed approval, a fix whose picture levels look wrong is refused while planning, before anyone is asked to approve it.
 
 ## What the verifier checks
 

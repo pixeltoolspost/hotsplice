@@ -218,6 +218,8 @@ The [CLI reference](docs/CLI.md) has every command and option. [Shorthand](docs/
 
 ## AI agents and MCP
 
+**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0, which is releasing today. New to Claude? [Follow the step-by-step guide](docs/AGENT-SETUP.md#new-to-claude-start-here).
+
 This part is for people who let an AI agent run tools on their computer. If that isn't you, skip it.
 
 Use a sandboxed agent or an MCP-only client. Typed confirmation does not prove human presence. Keep native writes out of the agent’s shell, including `apply`, direct picture splices (`-i ... -patch`), audio writes (`-audio`), `splice-many`, `batch` and the interactive guide. Protect the terminal confirmation command, approval state and client configuration. Hot/Splice uses typed terminal approval.

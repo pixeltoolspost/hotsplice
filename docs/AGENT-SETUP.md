@@ -1,105 +1,297 @@
-# Hot/Splice for Claude Code, Codex and other agents
+# Use Hot/Splice with Claude, Codex and other AI tools
 
-**Use a sandboxed agent or an MCP-only client.** Typed confirmation does not prove human presence. Keep native writes out of the agent’s shell, including `apply`, direct picture splices (`-i ... -patch`), audio writes (`-audio`), `splice-many`, `batch` and the interactive guide. Protect the terminal confirmation command, approval state and client configuration. Hot/Splice uses typed terminal confirmation. [Managed system approval](MANAGED-APPROVAL.md) isn't part of this release.
+Your AI tool can look at a master, check a fix and prepare the edit. It can't write the new movie until you review the plan and type a confirmation in your own terminal.
 
-The MCP server prepares and applies one picture fix, or a list of 2 to 32 picture and PCM fixes. For a single PCM fix, use the native CLI yourself. If you set this up on Windows with 0.9.0, [update first](../SECURITY.md#fixed-in-0100). The free local MCP server runs against the same Hot/Splice CLI as the companion commands. This implementation uses Python 3.11 or newer and its standard library on macOS, Windows and Linux. It needs the native Hot/Splice executable and the `agent` folder from this checkout. There are no Python packages, package managers, provider accounts or network services to install for the server.
+Hot/Splice includes a small MCP server, which is how AI tools connect to other programs. It runs on your computer, uses the same `hotsplice` command you'd type yourself, and needs no account or network service.
+
+**Use a sandboxed agent or an MCP-only client.** The typed confirmation doesn't prove that a person typed it. An agent with free use of your terminal and files could run Hot/Splice directly. Read [keep the agent inside the approval step](#keep-the-agent-inside-the-approval-step) before you give one shell access.
+
+## New to Claude? Start here
+
+**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0, which is releasing today.
+
+A terminal is a window where you type commands. You only need it twice: once to connect Claude, and once to approve each fix.
+
+1. **Get Claude.** Install the [Claude desktop app](https://claude.com/download) on a Mac or Windows computer and sign in.
+2. **Get Hot/Splice.** Follow [Install Hot/Splice](INSTALL.md). On a Mac, also click **Enable Terminal Commands** in the app. You also need Python 3.11 or later from [python.org](https://www.python.org/downloads/).
+3. **Make a folder** with a copy of your master and your exported fix.
+4. **Open a terminal in that folder.** On a Mac, open Terminal, type `cd ` with a space after it, drag the folder into the window and press Return. On Windows, right-click inside the folder and choose **Open in Terminal**.
+5. **Connect Claude.** Type `hotsplice-agent setup --clients desktop`, press Return, and type the confirmation it shows.
+6. **Restart Claude** and ask in plain words, for example: "Use Hot/Splice to check fix.mov against master.mov. If they match, replace frames 72 to 95 and save it as corrected.mov."
+7. **Approve it.** Claude gives you a command. Paste it into the terminal, check the files and frames, and type the confirmation shown.
+8. **Watch both joins** in corrected.mov before you deliver it. Your original is not changed.
+
+If something doesn't work, run `hotsplice-agent doctor` in the folder and tell Claude what it says.
+
+## What you need
+
+- Hot/Splice, [installed](INSTALL.md) outside your media folder.
+- Python 3.11 or later, also outside your media folder. Check with `python3 --version` on Mac and Linux, or `py -3 --version` on Windows. On a Mac, the Python that comes with Apple's developer tools is too old, so get a newer one from [python.org](https://www.python.org/downloads/) or Homebrew. On Windows, include the Python Launcher. There are no Python packages to install.
+- A folder on a local drive with the master and fix inside. This is the workspace. The AI tool can read media only in this folder. Links to files somewhere else are refused.
+
+## Set it up
+
+1. Open a terminal in your media folder.
+
+   ```sh
+   cd /path/to/your/media
+   ```
+
+2. Run setup for the tool you use. You can list more than one, such as `--clients claude codex`. With no `--clients`, setup looks for the tools you have. Claude Desktop always needs `--clients desktop`.
+
+   | Tool | Command |
+   | --- | --- |
+   | Claude Code | `hotsplice-agent setup --clients claude` |
+   | Claude Desktop, on Mac or Windows | `hotsplice-agent setup --clients desktop` |
+   | Codex | `hotsplice-agent setup --clients codex` |
+   | Cursor | `hotsplice-agent setup --clients cursor` |
+   | VS Code with Copilot | `hotsplice-agent setup --clients vscode` |
+   | Gemini CLI | `hotsplice-agent setup --clients gemini` |
+   | Devin | `hotsplice-agent setup --clients devin` |
+
+   On Windows, if you skipped the PATH step, use the full path, such as `C:\Tools\Hotsplice\hotsplice-agent.cmd setup --clients claude`. On Linux without the installer, use the path to `payload/hotsplice-agent`.
+
+3. Read the list of files it will change. Type the confirmation it shows, such as `INSTALL 21AFA7`. Add `--print` to the command to see the changes without making any.
+4. Restart the AI tool, or open it in this folder. Accept its prompts to trust the folder and the Hot/Splice server.
+5. Check the connection.
+
+   | Tool | How to check |
+   | --- | --- |
+   | Claude Code | Type `/mcp`. You should see `hotsplice` connected. |
+   | Codex | Type `/mcp`, or run `codex mcp list` in the folder. |
+   | Claude Desktop | Open the tools menu in a new chat and look for `hotsplice`. |
+   | Any of them | Run `hotsplice-agent doctor` in the folder. |
+
+Setup covers one folder. Run it again for each new media folder. Claude Desktop keeps one Hot/Splice entry, so uninstall from the old folder before you set up another.
 
 ## First approved fix
 
-Allow four interactions after the native CLI is built. Setup and the approval step each include one local terminal confirmation. Media checks and writes take time proportional to the input and verification mode. Inspect reads the entire file to compute its hash and can run for up to four hours. A client may time out sooner.
+1. **Ask for the fix.** Put the master and the fix in the folder, then ask something like this:
 
-1. **Set up the workspace.** Open a terminal in the folder containing a finished master and a matching donor. Run the command below. Setup detects installed project clients or accepts explicit selections with `--clients claude codex`. Review the displayed paths and entries, then type the confirmation shown. Use `--print` to preview without changes.
+   > Use Hot/Splice to describe master.mov and check fix.mov. If they match, plan to replace frames 72 to 95 of the master with the first 24 frames of the fix. Save it as corrected.mov and show me the approval command.
 
-   ```sh
-   python3 /path/to/hotsplice/agent/hotsplice_agent.py --hotsplice /path/to/bin/hotsplice setup
-   ```
+2. **Approve it yourself.** Open a separate terminal and paste the command the AI tool gives you. Check the files, frames, timecode and output name. If they're right, type the confirmation exactly as shown, such as `APPROVE 19DACC`. Anything else leaves the plan unapproved.
+3. **Ask for the new movie.** Say "Apply the approved plan and verify corrected.mov." Hot/Splice writes a new file, checks it, and only then gives it its final name.
+4. **Watch both joins.** Then check the new file in your own editing and QC tools before delivery.
 
-   If `python3` is older than 3.11, use the newer interpreter's command, such as `python3.12`. On Windows use the installed companion launcher or the absolute paths to Python and `hotsplice.exe`. Quote paths containing spaces. Use an absolute native executable path outside the media workspace. You can omit `--hotsplice` when the executable is available through an absolute PATH entry outside the workspace. To troubleshoot, run the same command with `doctor` instead of `setup`.
+Checks and writes take longer for bigger files. `inspect` reads the whole master, which can take a long time for a feature, so ask for `describe` when you just need the settings.
 
-2. **Ask the agent to prepare a fix.** Open Claude Code or Codex in that same folder and accept the client's workspace and MCP trust prompts. Ask:
+Other things to ask:
 
-   > Use Hot/Splice to describe master.mov and check donor.mov. If compatible, plan to replace zero-based master frames 2 through 4 inclusive with donor frames 2 through 4. Use corrected.mov and show me the exact local approval command.
+- "Check this fix. If something doesn't match, tell me what to change in the export."
+- "Which frame is `01:02:59;20` in this master?" Add the slate offset if there is one.
+- "How far along is that job?" or "Cancel that job."
+- "Use `fixes.json` to plan all of these fixes to master.mov." See [several fixes](#several-fixes-at-once).
 
-3. **Approve the plan in a separate terminal.** Run the returned command yourself. Review the master, donor, frame ranges, audio treatment, destination, resolved CLI path and verification mode. Type the confirmation shown in your terminal. Chat approval does not authorize a write, and an agent's approval doesn't replace yours. An unconfirmed plan expires after 24 hours. Approval opens a new 24-hour window for one apply. Use `revoke PLAN_ID` to withdraw an unused confirmation. A published output can still be verified after that window.
+## How approval works
 
-4. **Ask the agent to finish.** Say, “Apply the approved plan and verify corrected.mov. Tell me the final job state.” Hot/Splice waits for verification before publishing the output. The agent can check progress, request cancellation, and separately verify the published movie. Verification shows what was copied. Watch both joins and check the new file in your own editing and QC tools before delivery.
+- **One approval, one movie.** An approval covers the exact files, frames, output name and checks you saw. If the master, the fix or Hot/Splice changes after that, the plan is refused and you make a new one.
+- **It expires.** A plan waits 24 hours for approval. After you approve it, you have 24 hours to apply it once. To take back an approval you haven't used, run `hotsplice-agent revoke PLAN_ID`.
+- **It never replaces a file.** The output name must be new. It must end in `.mov` for a MOV master or `.mxf` for an MXF master.
+- **Saying yes in chat does nothing.** The approval command only accepts an answer typed in a terminal. There's no MCP tool for it.
+- **AI tools can't accept a levels warning.** If a fix looks like it was exported at the wrong [picture levels](MATCH-YOUR-EXPORT.md#data-levels), planning stops with the reason. Export the fix again. If the change is intended, write that fix yourself with `hotsplice` and accept it there.
+- **An unmounted drive cancels it.** If you eject and remount the drive that holds the workspace, plans you haven't used are withdrawn. Make a new plan.
 
-Other requests you can try:
+## Several fixes at once
 
-- “Describe the master and check this donor. If the settings differ, tell me how to export the replacement.” The CLI reports donor render settings when it can read the master.
-- “Resolve `01:02:59;20` in this drop-frame master with a +1 frame slate offset.” Resolve using the file's own timecode and timecode mode. Use three frame digits for 100 fps or faster.
-- “Show the status of this job and cancel it if it is still running.” Cancellation wins if requested before publication. After publication, the job remains successful and the file stays where it is.
+For 2 to 32 fixes to one MOV master, save a [fix list](CLI.md#several-fixes-to-one-master) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. An MXF master takes one picture fix at a time, and a CineForm master takes picture fixes only.
 
-For several repairs to one movie, put the [fix list](CLI.md#several-fixes-to-one-master) and all
-donors inside the media workspace. Call MCP `plan_many` with `master`, `fixes` (the JSON file),
-`destination`, and optional `full_decode`. Poll `job_status` and show every resolved edit.
-Give the operator the returned terminal command. One terminal approval binds every fix, the
-master, the donors, the destination and verification mode. Then use `apply` and `verify`
-with that plan ID. The companion CLI offers the same workflow through `plan-many --wait`.
+The AI tools don't plan a single sound fix. Use [`hotsplice -audio`](CLI.md#replace-pcm-audio) for that, or include it in a list with another fix.
 
-## Run without MCP
+## The tools your AI tool gets
 
-Use the same companion entry point, workspace, executable and state folder for every command. In these examples, `AGENT_SCRIPT` stands for the path to `agent/hotsplice_agent.py`. Add `--hotsplice PATH` and `--root PATH` before the command if needed. On Windows use the installed companion launcher or the absolute path to Python.
+| MCP tool | What it does | Inputs |
+| --- | --- | --- |
+| `describe` | Shows a master's picture format, timecode and tracks | `input` |
+| `inspect` | Shows technical details and the file's checksum. Reads the whole file. | `input` |
+| `check_donor` | Checks that a fix matches the master, and lists the export settings if it doesn't | `master`, `donor` |
+| `timecode` | Finds the frame for a timecode | `input`, `label`, optional `slate_offset` in frames |
+| `plan` | Prepares one picture fix for your approval | `master`, `donor`, `first`, `end`, `donor_first`, `destination`, optional `full_decode` |
+| `plan_many` | Prepares 2 to 32 fixes for one approval | `master`, `fixes`, `destination`, optional `full_decode` |
+| `apply` | Writes and checks the movie from a plan you approved | `plan_id` |
+| `verify` | Checks the new movie again | `plan_id` |
+| `job_status` | Shows progress and the result | `job_id` |
+| `cancel_job` | Stops a job. A movie that's already finished stays where it is. | `job_id` |
 
-```sh
-python3 AGENT_SCRIPT describe master.mov
-python3 AGENT_SCRIPT inspect master.mov --json
-python3 AGENT_SCRIPT check-donor master.mov donor.mov --json
-python3 AGENT_SCRIPT timecode master.mov '01:00:00:00' --slate-offset 0
-python3 AGENT_SCRIPT plan master.mov donor.mov 2 5 2 corrected.mov --json
-python3 AGENT_SCRIPT job-status PLAN_JOB_ID
-python3 AGENT_SCRIPT approve PLAN_ID
-python3 AGENT_SCRIPT apply PLAN_ID
-python3 AGENT_SCRIPT job-status JOB_ID
-python3 AGENT_SCRIPT verify PLAN_ID
-python3 AGENT_SCRIPT job-status VERIFY_JOB_ID
+Frames count from 0, and `end` is the frame after the last one replaced. `full_decode` compares every picture instead of the fix and the pictures beside it. `plan`, `plan_many`, `apply` and `verify` start a job and return right away, so the AI tool checks `job_status` until it finishes.
+
+## Set up a client by hand
+
+Use this for a client that isn't listed, or if you'd rather edit the settings yourself. Any client that can start a local (stdio) MCP server works. The command is `hotsplice-agent` with these arguments:
+
+```text
+hotsplice-agent --root /path/to/your/media serve
 ```
 
-Planning returns a job ID immediately. Poll for the plan and terminal command, or add `--wait` to print it when planning finishes. The plan range is zero-based and half-open. Frames `2 5` replace three pictures. The final three commands query apply, start a new verification job and query verification using its own job ID. Run `cancel-job JOB_ID` for an active job. Add `--full-decode` to `plan` to include full picture decoding in both apply and verify. Job results preserve CLI JSON and progress estimates when available. `hotsplice --json` separately exposes the native media commands, including native `apply PLAN OUTPUT` and `verify PLAN OUTPUT`. Use the companion workflow for agent-mediated writes.
+Use full paths. `hotsplice-agent setup --print --clients claude` shows a complete entry for your computer that you can copy.
+
+**Claude Code**, from the media folder:
+
+```sh
+claude mcp add --scope project hotsplice -- ~/.local/bin/hotsplice-agent --root "$PWD" serve
+```
+
+**Codex**, for every folder you open:
+
+```sh
+codex mcp add hotsplice -- ~/.local/bin/hotsplice-agent --root "$PWD" serve
+```
+
+Codex stops waiting for slow tools after a short time. For long masters, add `tool_timeout_sec = 14410` under `[mcp_servers.hotsplice]` in `~/.codex/config.toml`.
+
+**Claude Desktop and most other clients** use this JSON. In Claude Desktop, open **Settings > Developer > Edit Config**. Desktop apps don't use your terminal's PATH, so name Python directly. `command -v python3` shows where yours is. On Linux, the Hot/Splice files are in `~/.local/share/hotsplice`.
+
+```json
+{
+  "mcpServers": {
+    "hotsplice": {
+      "command": "/opt/homebrew/bin/python3",
+      "args": ["-I", "/Applications/Hot-Splice.app/Contents/Resources/agent/hotsplice_agent.py",
+               "--hotsplice", "/Applications/Hot-Splice.app/Contents/Resources/hotsplice",
+               "--root", "/Users/you/Movies/fixes", "serve"]
+    }
+  }
+}
+```
+
+On Windows, use the Python Launcher and double backslashes. `where.exe py` shows where yours is.
+
+```json
+{
+  "mcpServers": {
+    "hotsplice": {
+      "command": "C:\\Windows\\py.exe",
+      "args": ["-3", "-I", "C:\\Tools\\Hotsplice\\agent\\hotsplice_agent.py",
+               "--hotsplice", "C:\\Tools\\Hotsplice\\hotsplice.exe",
+               "--root", "D:\\Media\\fixes", "serve"]
+    }
+  }
+}
+```
+
+## Update
+
+Install the new version of [Hot/Splice](INSTALL.md) in the same place, then run the same `hotsplice-agent setup` command in each media folder and restart the AI tool. Setup replaces its old entries. Make a new plan for any fix you hadn't applied, because plans only work with the copy of Hot/Splice that made them.
+
+If you used the AI tools on Windows with 0.9.0, [do this first](../SECURITY.md#fixed-in-0100).
+
+## Uninstall
+
+Run this in each media folder before you remove Hot/Splice. Review the list, then type the confirmation.
+
+```sh
+hotsplice-agent uninstall
+```
+
+It removes the entries and files that setup added and keeps your other settings. If you edited one of them, it leaves that one and tells you. Remove servers you added by hand with `claude mcp remove hotsplice`, `codex mcp remove hotsplice` or your client's settings.
+
+Your approval history stays in a private folder. Delete it if you don't need it:
+
+- Mac: `~/Library/Application Support/hotsplice/agent`
+- Windows: `%LOCALAPPDATA%\hotsplice\agent`
+- Linux: `~/.local/state/hotsplice/agent`
+
+## If something goes wrong
+
+Start with `hotsplice-agent doctor` in the media folder. It checks the command, the approval folder and the client files.
+
+| What you see | What to do |
+| --- | --- |
+| **Install Python 3.11 or newer outside the media workspace** | Install or update Python, then open a new terminal. If Python is inside the media folder, move it. |
+| `hotsplice-agent` isn't found | Repeat the PATH step for your system in the [install guide](INSTALL.md). |
+| The AI tool doesn't list Hot/Splice | Open it in the folder where you ran setup, trust the folder, and restart it. For a hand-made entry, use full paths. |
+| **Run this command in a local terminal** or **Open a separate local terminal** | Setup and approval need an answer typed by you. Run the command in your own terminal window. |
+| **Use a path inside the media workspace** | Move the file into the folder. Links and `..` are refused. |
+| **Name the new movie to match the master** | End the output name in `.mov` for a MOV master or `.mxf` for an MXF master. |
+| The plan expired, was used, or the inputs changed | Ask for a new plan and approve that one. |
+| The plan stops with a picture levels warning | Export the fix again at the master's levels. See [data levels](MATCH-YOUR-EXPORT.md#data-levels). |
+| The destination folder is refused | On Mac and Linux, use a drive with hard links, such as APFS, Mac OS Extended or ext4. An exFAT drive can't give the finished file its name safely. |
+| The AI tool times out on a big master | Ask it to use `describe`, or raise the tool timeout in its settings. |
+| Setup says a settings file isn't valid JSON | Remove comments and trailing commas, or [add the server by hand](#set-up-a-client-by-hand). |
+| A job was interrupted by a restart or power loss | Check its status, then run `doctor`. If the write had started, make a new plan. |
+
+## Use it without MCP
+
+`hotsplice-agent` can do everything the MCP tools do. Your own scripts can use it with the same approval step.
+
+```sh
+hotsplice-agent describe master.mov
+hotsplice-agent check-donor master.mov fix.mov
+hotsplice-agent timecode master.mov 01:00:03:00 --slate-offset 0
+hotsplice-agent plan master.mov fix.mov 72 96 0 corrected.mov --wait
+hotsplice-agent approve PLAN_ID
+hotsplice-agent apply PLAN_ID
+hotsplice-agent job-status JOB_ID
+hotsplice-agent verify PLAN_ID
+```
+
+| Command | What it does |
+| --- | --- |
+| `describe FILE`, `inspect FILE` | Show a movie's settings or technical details |
+| `check-donor MASTER FIX` | Check that a fix matches |
+| `timecode FILE LABEL [--slate-offset FRAMES]` | Find the frame for a timecode |
+| `plan MASTER FIX FIRST END FIX_FIRST OUTPUT [--wait] [--full-decode]` | Prepare one picture fix |
+| `plan-many MASTER FIXES.json OUTPUT [--wait] [--full-decode]` | Prepare 2 to 32 fixes |
+| `approve PLAN_ID`, `revoke PLAN_ID` | Review and approve a plan, or withdraw it |
+| `apply PLAN_ID`, `verify PLAN_ID` | Write and check the movie, or check it again |
+| `job-status JOB_ID`, `cancel-job JOB_ID` | Follow or stop a job |
+| `setup [--clients …] [--desktop-config FILE] [--print] [--print-deny-rules]` | Connect AI tools, or preview the changes |
+| `uninstall [--print]` | Disconnect them |
+| `doctor` | Check the setup |
+| `serve` | Start the MCP server. Clients run this for you. |
+| `bundle desktop FILE.mcpb --version VERSION` | Make a Claude Desktop extension file |
+| `bundle gemini FILE.zip --version VERSION` | Make a Gemini CLI extension |
+
+Three options go before the command. `--root FOLDER` sets the media folder, which is otherwise the current one. `--hotsplice PATH` picks a different `hotsplice` command. `--state FOLDER` moves the private approval folder. Use the same three for every step of a fix. `--json` prints results for a script.
+
+`plan`, `apply` and `verify` start a job and return its ID. With `--wait`, planning finishes before the command returns and prints the approval command. Press Ctrl+C while it waits to cancel the job.
+
+From a source checkout, use `python3 agent/hotsplice_agent.py --hotsplice /path/to/hotsplice` in place of `hotsplice-agent`.
+
+## Keep the agent inside the approval step
+
+The approval step protects you only if the agent can't go around it. Someone, or something, with full use of your account can type in your terminal, edit the approval records or run `hotsplice` directly.
+
+- Prefer a client that only has MCP tools, or run the agent in a sandbox.
+- Keep commands that write out of the agent's shell. These are `apply`, picture splices (`-i … -patch`), audio writes (`-audio`), `splice-many`, `batch` and guided mode.
+- Keep the approval folder, the client settings and the Hot/Splice files out of its write access.
+- Use a media folder that other programs aren't moving or replacing while a job runs.
+
+`hotsplice-agent setup --print-deny-rules` prints rules for Claude Code, Codex and Gemini CLI that block the approval command, `--accept-levels` and the commands that write. It doesn't change your settings. They catch the usual ways of typing those commands, so use them with a sandbox.
+
+- Claude Code reads them from `.claude/settings.local.json`. Add the deny entries to the ones you have. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
+- Codex reads them from `.codex/rules/` in a trusted project. [Codex rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
+- Gemini CLI reads them from `.gemini/policies/` in your home folder. [Gemini CLI policy engine](https://geminicli.com/docs/reference/policy-engine/)
+
+[Managed system approval](MANAGED-APPROVAL.md) uses Touch ID or Windows Hello. It isn't part of this release.
+
+### What Hot/Splice checks
+
+Each plan records the checksums of the master and fix, the range, the audio kept, the output name and the checks to run. Before writing, Hot/Splice opens the files again and compares them with the plan. It writes to a temporary file beside the destination, checks it, then gives it the final name in one step that can't replace an existing file. The drive needs hard links for that step on Mac and Linux.
+
+`..`, links, device names and Windows alternate data streams are refused. To limit storage, Hot/Splice may remove the records of older used plans. `doctor` lists temporary folders left behind by an interrupted job.
 
 ## Client files
 
-Use the client's trusted local workspace. Setup previews managed entries, instruction text and any JSON reformatting. It saves original JSON bytes privately so uninstall can restore them if the file is otherwise unchanged. It preserves ownership and mode for existing POSIX files, and uses Windows file replacement to retain existing file permissions. New files follow local defaults, with a private setup record. [Windows file replacement](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) Review your client’s sandbox settings before starting. Run `uninstall` with the same workspace and state options to remove the tracked entries. It preserves other settings and leaves folders and approval history untouched. Uninstall skips edited managed entries and removes the other entries. It lists edits that need review. Use strict JSON files with automatic setup. For a file with comments or trailing commas, start in a fresh workspace or add the server manually using the stdio launch arguments above.
+Setup writes only these files. It keeps a private copy of a JSON file it changes, so uninstall can restore it if nothing else has changed.
 
-| Client | Configuration written by setup | Instructions |
+| Client | Settings | Instructions |
 | --- | --- | --- |
 | Claude Code | `.mcp.json` | `.claude/skills/hotsplice/SKILL.md` |
 | Codex | `.codex/config.toml` | `.agents/skills/hotsplice/SKILL.md` |
-| Claude Desktop | Local `claude_desktop_config.json` | Use the examples above |
+| Claude Desktop | `claude_desktop_config.json` in Claude's settings folder, or the file you name with `--desktop-config` | Use the examples above |
 | Cursor | `.cursor/mcp.json` | `.cursor/rules/hotsplice.mdc` |
 | VS Code with Copilot | `.mcp.json` | `.github/copilot-instructions.md` |
 | Gemini CLI | `.gemini/settings.json` | `GEMINI.md` |
-| Windsurf | | `.windsurf/rules/hotsplice.md` |
+| Windsurf | Add the server by hand | `.windsurf/rules/hotsplice.md` |
 | Devin | `.devin/mcp_config.json` | `.devin/rules/hotsplice.md` |
 
-`setup --clients desktop` targets Claude Desktop's configured location on macOS or Windows. Pass `--desktop-config PATH` to use a different file. Restart the app after setup. Other MCP clients can start the same local stdio server with Python and the arguments `AGENT_SCRIPT --root WORKSPACE --hotsplice CLI_PATH serve`.
+The [formats folder](../agent/formats/) has the same instructions for other clients, including `AGENTS.md`, `llms.txt`, a Claude Code plugin marketplace and a Gemini extension. Open a `.mcpb` file made with `bundle` in Claude Desktop, then choose Python, the media folder and the `hotsplice` command. Extract a Gemini bundle and run `gemini extensions link` on its `hotsplice` folder.
 
-The generated [formats folder](../agent/formats/) contains standalone `AGENTS.md`, `llms.txt`, client instructions, the local Claude Code plugin marketplace and a Gemini extension template. To make a local desktop bundle, run `bundle desktop hotsplice.mcpb --version EXISTING_VERSION` using the companion script. Open the bundle in Claude Desktop and supply the Python executable, workspace and Hot/Splice executable. For Gemini, run `bundle gemini hotsplice-gemini.zip --version EXISTING_VERSION`, extract it, and link the included `hotsplice` folder with `gemini extensions link PATH`. Both archive commands require an existing distribution version. The regular setup path needs no release version.
-
-## Optional shell deny rules
-
-Run setup with the same workspace and CLI arguments and add `--print-deny-rules`. It prints snippets for Claude Code, Codex, and Gemini CLI without changing settings. The optional rules cover matching companion approval commands and common native write commands, including `apply`, direct picture splices, audio writes, `splice-many`, `batch`, and write aliases such as `overwrite` and `punch-in`. Regenerate the snippets if you use rules created before those aliases were added. Restrict native writes through your client’s sandbox or an MCP-only client, including the interactive guide. Continue to use the MCP **apply** tool after the user's terminal approval. Keep the agent's shell sandboxed and keep the approval state out of its write access.
-
-- Claude Code loads project permission rules from `.claude/settings.local.json`. Merge the deny entries into your existing permissions. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
-- Codex loads project rules from a trusted project's `.codex/rules/` directory. Prefix rules check matching invocations outside the sandbox. [Codex rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
-- Gemini CLI supports deny rules in the user's `.gemini/policies/` directory. [Gemini CLI policy engine](https://geminicli.com/docs/reference/policy-engine/)
-
-## Workspace and approval
-
-Use a dedicated local media folder whose paths are controlled by your account, with a supported local destination filesystem. macOS and Linux destinations need hard-link support. The client can ask Hot/Splice to read regular files in that workspace. Parent traversal, symlinks, reparse points, device names and alternate data streams are refused. Approval records stay in a private folder outside the workspace. Restrict the agent to MCP or sandbox its shell and file permissions so it cannot edit the companion code, approval folder or client configuration. Linux and installations without the helper use typed terminal confirmation. A process with unrestricted access to the same OS account can operate that account's terminal and files. See [managed approval](MANAGED-APPROVAL.md) for the extra checks and the remaining limits.
-
-Each approved plan binds the native input hashes and identities, picture range, retained audio, verification mode and destination. Apply consumes the approval and invokes the CLI against the original plan, which reopens and revalidates the input files before writing. The companion publishes the CLI-verified candidate to a new destination using an atomic no-replace operation in the destination directory. A workspace with directories concurrently moved or replaced by another process is outside this configuration's supported use. If a job stops after a machine interruption, check its status and run doctor. If an apply worker never started, you can retry with the same unexpired approval. Once the worker starts, a failed apply needs a fresh plan. Older interrupted jobs may need a manual verify if their recovery record lacks the file size and modification time. To keep approval storage bounded, Hot/Splice may retire older used plans with no active jobs. Doctor reports tracked staging folders left behind by interrupted workers. Existing POSIX state from earlier builds may need `chmod 600 workflow.sqlite3` in the private state folder before restart. The client and CLI both report the final job state.
-
-The tool surface covers the pinned native CLI's single picture fix and its picture and PCM fix lists. Single audio fixes, seam stills, receipts and replacement or restoration are separate future additions. The current CLI provides donor render settings and compatible whole-donor placement limits. Some refusals have no nearest valid range, and range planning has a separate CLI refusal message.
+Maintainers can rebuild that folder with `python3 agent/generate_formats.py` and check it with `python3 agent/generate_formats.py --check`.
 
 ## Format references
 
-- Skills follow the Agent Skills format. Claude Code and Codex each load a native project skill; standalone instructions also use the cross-agent format. [Agent Skills](https://agentskills.io/specification) · [Codex skills](https://developers.openai.com/codex/skills) · [AGENTS.md](https://agents.md/)
-- Claude Code supports project MCP configuration and a local plugin marketplace. Claude Desktop supports local stdio MCP and desktop bundles. [Claude Code MCP](https://code.claude.com/docs/en/mcp) · [Claude Code plugin manifest](https://code.claude.com/docs/en/plugins/manifest-reference) · [Claude Code marketplaces](https://code.claude.com/docs/en/plugins/create-marketplace) · [Local MCP setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers) · [MCP bundle manifest](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md)
-- Codex uses a named `mcp_servers` table. Cursor uses project MCP JSON and MDC rules. [Codex MCP](https://developers.openai.com/codex/mcp) · [Cursor MCP](https://cursor.com/docs/context/mcp) · [Cursor rules](https://cursor.com/docs/context/rules)
-- VS Code reads local MCP entries and Copilot reads repository instructions. [VS Code MCP](https://code.visualstudio.com/docs/copilot/customization/mcp-servers) · [Copilot instructions](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions)
-- Gemini uses project context, project settings and an extension manifest. Windsurf loads project rules. `llms.txt` links to the agent guide and instructions. [Gemini context](https://geminicli.com/docs/cli/gemini-md/) · [Gemini MCP](https://geminicli.com/docs/tools/mcp-server/) · [Gemini extensions](https://geminicli.com/docs/extensions/reference/) · [Windsurf rules](https://docs.windsurf.com/windsurf/cascade/memories) · [llms.txt](https://llmstxt.org/)
+[Agent Skills](https://agentskills.io/specification) · [AGENTS.md](https://agents.md/) · [llms.txt](https://llmstxt.org/) · [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) · [Local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers) · [MCP bundle manifest](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md)
 
-Maintainers can regenerate the formats with `python3 agent/generate_formats.py` and check for drift with `python3 agent/generate_formats.py --check`. The MCP integration test uses the official Python MCP client as a test dependency only.
-
-- Portable VS Code and Devin settings use their current project formats. [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [Devin project configuration](https://docs.devin.ai/cli/reference/configuration/global-vs-local) · [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+[Claude Code MCP](https://code.claude.com/docs/en/mcp) · [Claude Code plugins](https://code.claude.com/docs/en/plugins/manifest-reference) · [Claude Code marketplaces](https://code.claude.com/docs/en/plugins/create-marketplace) · [Codex MCP](https://developers.openai.com/codex/mcp) · [Codex skills](https://developers.openai.com/codex/skills) · [Cursor MCP](https://cursor.com/docs/context/mcp) · [Cursor rules](https://cursor.com/docs/context/rules) · [VS Code MCP](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [Copilot instructions](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions) · [Gemini context](https://geminicli.com/docs/cli/gemini-md/) · [Gemini MCP](https://geminicli.com/docs/tools/mcp-server/) · [Gemini extensions](https://geminicli.com/docs/extensions/reference/) · [Windsurf rules](https://docs.windsurf.com/windsurf/cascade/memories) · [Devin configuration](https://docs.devin.ai/cli/reference/configuration/global-vs-local)

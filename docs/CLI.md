@@ -1,28 +1,81 @@
 # CLI reference
 
+Run `hotsplice` with no arguments for a guided fix. It asks for the master, the fix and the position, shows you the edit, and writes nothing until you type `yes`.
+
 ```text
-hotsplice --help
+hotsplice -i MASTER -patch FIX [-at POSITION] OUTPUT
+hotsplice -i MASTER -patch FIX --in POSITION (--out POSITION | --duration COUNT) [--source-in POSITION] OUTPUT
+hotsplice -i MASTER -audio FIX [-map-a ROUTE] [-at POSITION | -at-sample SAMPLE] [-from-sample SAMPLE] [-samples COUNT] [--fade SAMPLES] OUTPUT
+hotsplice splice-many MASTER FIXES.json OUTPUT
+hotsplice describe INPUT [--expect-codec NAME] [--expect-rate RATE] [--expect-raster NAME]
 hotsplice inspect INPUT
-hotsplice describe INPUT
-hotsplice check-donor MASTER DONOR
+hotsplice check-donor MASTER FIX
 hotsplice timecode INPUT LABEL [--slate-offset FRAMES]
-hotsplice -i MASTER -patch DONOR -at POSITION [--full-decode] [--accept-levels] OUTPUT
-hotsplice -i MASTER -audio DONOR [-map-a ROUTE] [-at POSITION | -at-sample SAMPLE] OUTPUT
-hotsplice plan MASTER DONOR FIRST END DONOR_FIRST
-hotsplice apply [--full-decode] [--accept-levels] PLAN OUTPUT
-hotsplice verify [--full-decode] PLAN OUTPUT
-hotsplice batch [--full-decode] LIST.json
+hotsplice plan MASTER FIX FIRST END FIX_FIRST
+hotsplice plan MASTER FIX --in POSITION (--out POSITION | --duration COUNT) [--source-in POSITION]
+hotsplice plan-many MASTER FIXES.json
+hotsplice apply PLAN OUTPUT
+hotsplice verify PLAN OUTPUT
+hotsplice batch LIST.json
+hotsplice about
+hotsplice help [COMMAND | shorthand]
 ```
 
-The commands call your fix the donor or patch. Run `hotsplice` with no arguments for a guided repair. Use `--dry-run` with `splice`, `audio`, `apply` or `batch` to preview without writing the output movie. For writes, use a fresh output path in an existing folder.
+Some messages and commands call your fix the donor or patch. The output is always a new file in an existing folder. Hot/Splice never replaces a file. If a file name starts with a dash, put `./` in front of it.
+
+## Commands
+
+| Command | Other names | What it does |
+| --- | --- | --- |
+| `splice` | `patch`, `overwrite`, `drop-in` | Replaces pictures. You can leave the name out and start with `-i`. |
+| `audio` | `punch-in` | Replaces PCM sound. You can leave the name out and start with `-i`. |
+| `splice-many` | | Makes 2 to 32 fixes from a list and writes one new master. MOV only. |
+| `describe` | `desc` | Shows a movie's format, timecode, camera details and tracks |
+| `inspect` | | Shows the same summary. With `--json` or `--verbose`, adds the checksum and technical details. |
+| `check-donor` | `check` | Checks that a fix matches the master |
+| `timecode` | `tc` | Finds the frame for a timecode |
+| `plan` | | Prints a picture plan that you can save and read before writing |
+| `plan-many` | | Prints one plan for 2 to 32 fixes. MOV only. |
+| `apply` | | Writes and checks a new movie from a saved plan |
+| `verify` | | Checks an existing movie against its plan |
+| `batch` | | Makes one picture fix to each of several masters |
+| `about`, `--version` | | Shows the version and the license notice. `about` adds links. |
+| `help` | `--help`, `-h` | Shows help, or help for one command |
+
+## Options
+
+| Option | Works with | What it does |
+| --- | --- | --- |
+| `-i FILE` | `splice`, `audio` | The master |
+| `-patch FILE` | `splice` | The picture fix |
+| `-audio FILE` | `audio` | The sound fix, a PCM WAV or MOV |
+| `-at`, `--at` | `splice`, `audio` | Where the fix starts, as a frame or timecode. For sound, `bext` uses the time in a Broadcast WAVE. A picture fix as long as the master starts at frame 0 if you leave this out. |
+| `--in`, `--mark-in`, `--record-in` | `splice`, `plan` | First master frame to replace |
+| `--out`, `--mark-out`, `--record-out` | `splice`, `plan` | Last master frame to replace |
+| `--duration`, `--dur` | `splice`, `plan` | Number of frames to replace, in place of `--out` |
+| `--source-in`, `--donor-in` | `splice`, `plan` | First frame of the fix to use |
+| `--track V1` | `splice`, `plan` | Names the picture track. There's only one. |
+| `-at-sample N` | `audio` | First master sample to replace, counting from 0 |
+| `-from-sample N` | `audio` | First sample of the fix to use, counting from 0 |
+| `-samples N` | `audio` | Number of samples to replace |
+| `-map-a`, `--map` | `audio` | Which channels go where, master on the left |
+| `--fade SAMPLES` | `audio` | Blends both edges of an integer PCM fix. `-xfade-samples` is the older name. |
+| `--slate-offset FRAMES` | `timecode` | Moves the result later, or earlier with a minus sign |
+| `--expect-codec`, `--expect-rate`, `--expect-raster` | `describe` | Refuses a movie that doesn't match your [delivery notes](SHORTHAND.md#assistant-editors-and-conform) |
+| `--dry-run` | `splice`, `splice-many`, `audio`, `apply`, `batch` | Shows the edit without writing anything |
+| `--full-decode` | `splice`, `splice-many`, `audio`, `apply`, `verify`, `batch` | Compares every picture, not only the fix and the pictures beside it |
+| `--accept-levels` | `splice`, `splice-many`, `apply` | Keeps a picture fix whose [levels look wrong](MATCH-YOUR-EXPORT.md#data-levels) |
+| `--progress` | Writes and checks | Shows how far along it is and, when known, the time left |
+| `--verbose` | All | Shows technical details |
+| `--json` | All | Prints a result a script can read |
+
+If the levels of a picture fix look wrong, `splice`, `splice-many` and `apply` stop before writing. In a terminal, Hot/Splice asks if you want to keep them. Elsewhere, add `--accept-levels` once you've checked the picture. A batch can't accept them.
+
+An MXF master takes one fix at a time and its output name should end in `.mxf`. A CineForm master takes picture fixes only. See [Formats](FORMATS.md) and [MXF](MXF.md).
 
 ## Inspect and check a donor
 
-`describe` and the repair preview report recognized camera and color metadata
-from the master. JSON exposes these fields under `master_metadata`. The preview
-lists a field after “Not present” when the source supplies no recognized value
-for it. The output keeps the master's metadata as stored.
-
+`describe` and the preview show the camera and color details stored in the master. Anything they can't find is listed after "Not present". The new movie keeps the master's metadata as stored. In JSON, these fields are under `master_metadata`.
 
 Plain `inspect` prints a summary even when piped or redirected. Use `hotsplice --json inspect master.mov` for a structured result with the checksum, or `hotsplice --verbose inspect master.mov` for raw inspection JSON. `describe` shows the picture settings, visible frame count, start timecode if available, and retained tracks. In JSON mode it also identifies caption or subtitle tracks and HDR signaling when detected.
 
@@ -30,7 +83,7 @@ Plain `inspect` prints a summary even when piped or redirected. Use `hotsplice -
 
 ## Positions and timecode
 
-Use the [editor shorthand reference](SHORTHAND.md) for keypad timecode, relative offsets, inclusive marks, and named audio routes.
+You can also type [editor shorthand](SHORTHAND.md), such as keypad timecode, In and Out marks, and speaker names for sound.
 
 Frame indices start at zero on the first displayed picture. The direct splice accepts either an index or an absolute label covered by the master's linked picture clock. It uses the whole displayed patch. Use `HH:MM:SS:FF` for non-drop and quote labels such as `'01:00:03;00'` for drop-frame. At 100 fps or higher use three frame digits. Use an index if the clock is missing or does not cover the position.
 
@@ -94,7 +147,7 @@ hotsplice apply repairs.plan.json corrected.mov
 hotsplice verify repairs.plan.json corrected.mov
 ```
 
-Use `splice-many master.mov repairs.json corrected.mov` to validate and apply a fix list directly. All fixes are checked before media writing starts. Hot/Splice streams one new candidate, compares the repaired samples and retained media to the original inputs, checks the movie identity and verifies the pictures. The final filename appears after verification. `--full-decode` also checks every decoded picture. Cancellation before publication discards the candidate. If storage fails after the verified file receives its final name, Hot/Splice reports the publication error. Check the file with the saved plan before using it. Keep the saved plan, original master and donors for later verification. Fix lists and saved plans are limited to 64 KiB.
+Use `splice-many master.mov repairs.json corrected.mov` to validate and apply a fix list directly. All fixes are checked before media writing starts. Hot/Splice writes one new movie, compares it with the master and every fix, and gives it the final name after it passes. `--full-decode` also checks every decoded picture. If you cancel before then, the unfinished file is removed. If the drive fails just after the file gets its final name, Hot/Splice tells you. Check that file with `verify` before you use it. Keep the saved plan, original master and donors for later verification. Fix lists and saved plans are limited to 64 KiB.
 
 ## Batch
 
@@ -111,7 +164,7 @@ Save this as `fixes.json` in the practice folder. Relative paths are resolved fr
 hotsplice --json batch fixes.json
 ```
 
-Jobs run in order. The first failure stops the batch and leaves previously published movies available. JSON reports the count completed and, when a job fails, its zero-based index.
+Jobs run in order. The first failure stops the batch and leaves previously published movies available. Hot/Splice tells you which job failed and how many finished before it. In JSON, `failed_index` counts from zero.
 
 ## Output and exit codes
 

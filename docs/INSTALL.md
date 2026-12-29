@@ -1,22 +1,158 @@
 # Install Hot/Splice
 
-## Download a ready-made build
-
-Get the file for your computer from the [release page](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.10.0).
-
-| System | What to do |
-| --- | --- |
-| Mac, macOS 13 or later | Open the DMG, drag **Hot/Splice** to **Applications**, then open it. |
-| Windows, 64-bit | Extract the whole ZIP, then double-click `Guided.cmd`. |
-| Linux, Intel, AMD or ARM64 | Extract the archive and run `./payload/hotsplice` in that folder. It needs glibc 2.38 or newer, such as Ubuntu 24.04. |
-
-To update, replace the old copy with the new one. If you use the AI tools, run [setup](AGENT-SETUP.md#first-approved-fix) again after updating. On Windows, [do this if you have 0.9.0](../SECURITY.md#fixed-in-0100).
-
-The rest of this guide builds Hot/Splice from source. You build it once, then run it from a terminal. Start with [macOS](#macos), [Linux](#linux) or [Windows](#windows-x64).
+Start with [Mac](#mac), [Windows](#windows) or [Linux](#linux). Each section takes you from the download to a working `hotsplice` command. When that works, you can connect it to [Claude, Codex or another AI tool](AGENT-SETUP.md).
 
 Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](../NOTICE).
 
-## macOS
+## Download
+
+Get the file for your computer from the [release page](https://github.com/pixeltoolspost/hotsplice/releases). Download `SHA256SUMS` into the same folder. You'll use it to check that the download arrived intact.
+
+| Computer | File | Needs |
+| --- | --- | --- |
+| Mac | `hotsplice-0.10.0-macos-universal.dmg` | macOS 13 or later |
+| Windows | `hotsplice-0.10.0-windows-x64-unsigned.zip` | 64-bit Windows 10 or later |
+| Linux, Intel or AMD | `hotsplice-0.10.0-linux-x86_64.tar.gz` | glibc 2.38 or later, such as Ubuntu 24.04 |
+| Linux, ARM64 | `hotsplice-0.10.0-linux-arm64.tar.gz` | glibc 2.38 or later, such as Ubuntu 24.04 |
+
+Hot/Splice doesn't need FFmpeg or any other program to make a fix. The optional AI tools need Python 3.11 or later.
+
+## Mac
+
+1. Open **Terminal** and check the download.
+
+   ```sh
+   cd ~/Downloads && shasum -a 256 --ignore-missing -c SHA256SUMS
+   ```
+
+   You should see `hotsplice-0.10.0-macos-universal.dmg: OK`. If it says `FAILED`, delete the file and download it again.
+
+2. Open the DMG and drag **Hot/Splice** to **Applications**. Eject the DMG.
+3. Open **Hot/Splice** from Applications. The app is signed and notarized. Click **Open** if macOS asks about a file from the internet. To make a fix, click **Open Guided Repair** and drag in the master and the fix when it asks.
+4. To type commands yourself, click **Enable Terminal Commands** in the Hot/Splice window. This adds `hotsplice` and `hotsplice-agent` to `~/.local/bin`, and adds that folder to your PATH in the settings file for zsh or bash.
+5. Open a **new** Terminal window and check that it works.
+
+   ```sh
+   hotsplice --version
+   ```
+
+   You should see `Hot/Splice 0.10.0`. Try the [quick start](QUICK-START.md) next.
+
+If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` to its PATH.
+
+**Update:** quit Hot/Splice, drag the new app to Applications and choose **Replace**. The Terminal commands keep working.
+
+**Uninstall:** if you use the AI tools, [disconnect them first](AGENT-SETUP.md#uninstall). In Hot/Splice, choose **Hot/Splice > Remove Terminal Commands** from the menu bar, then move the app to the Trash.
+
+## Windows
+
+1. Open **PowerShell** and get the checksum of the download.
+
+   ```powershell
+   cd ~\Downloads
+   Get-FileHash .\hotsplice-0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
+   Select-String windows-x64 .\SHA256SUMS
+   ```
+
+   The two long codes should match. Capital letters don't matter. If they differ, delete the file and download it again.
+
+2. Right-click the ZIP and choose **Extract All**. Move the `hotsplice-0.10.0-windows-x64` folder somewhere permanent, such as `C:\Tools\Hotsplice`. Keep all of its files together.
+3. Double-click `Guided.cmd` in that folder to make a fix by dragging in files. This version isn't signed, so Windows may show **Windows protected your PC**. If the checksum matched, click **More info**, then **Run anyway**.
+4. To type `hotsplice` in any folder, add the folder to your PATH:
+   - Open **Start**, type **environment variables** and choose **Edit environment variables for your account**.
+   - Under **User variables**, select **Path** and click **Edit**.
+   - Click **New**, enter the folder that contains `hotsplice.exe`, such as `C:\Tools\Hotsplice`, and click **OK** in both windows.
+5. Open a **new** PowerShell window and check that it works.
+
+   ```powershell
+   hotsplice --version
+   ```
+
+   You should see `Hot/Splice 0.10.0`. Without the PATH step, open PowerShell in the Hot/Splice folder and type `.\hotsplice.exe` wherever the guides say `hotsplice`.
+
+**Update:** close Hot/Splice and your AI tools. Delete the contents of the old folder, then move the new files into it so your PATH still works. If you use the AI tools and have 0.9.0, [read this first](../SECURITY.md#fixed-in-0100).
+
+**Uninstall:** if you use the AI tools, [disconnect them first](AGENT-SETUP.md#uninstall). Delete the folder, then remove its entry from **Path** in the window from step 4.
+
+## Linux
+
+1. Open a terminal and check the download.
+
+   ```sh
+   cd ~/Downloads && sha256sum --ignore-missing -c SHA256SUMS
+   ```
+
+   You should see `OK` after the file name. If it says `FAILED`, delete the file and download it again.
+
+2. Extract it and open the new folder. On ARM64, use `linux-arm64` in the first line and `linux-aarch64` in the second.
+
+   ```sh
+   tar -xzf hotsplice-0.10.0-linux-x86_64.tar.gz
+   cd Hotsplice-0.10.0-linux-x86_64
+   ```
+
+3. Check that it runs on your system.
+
+   ```sh
+   ./payload/hotsplice --version
+   ```
+
+   You should see `Hot/Splice 0.10.0`. You can keep using it from this folder, or carry on to install it.
+
+4. Install it for your account. This doesn't need `sudo`.
+
+   ```sh
+   sh install.sh
+   ```
+
+   The files go in `~/.local/share/hotsplice`, with `hotsplice` and `hotsplice-agent` in `~/.local/bin`. To use a different place, run `HOT_SPLICE_PREFIX=/your/folder sh install.sh`.
+
+5. If the installer says to add the folder to your PATH, run this. Use `~/.zshrc` if your shell is zsh.
+
+   ```sh
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+   ```
+
+6. Open a **new** terminal and check that it works.
+
+   ```sh
+   hotsplice --version
+   ```
+
+   Try the [quick start](QUICK-START.md) next.
+
+**Update:** remove the old copy with the command below, then run `sh install.sh` from the new folder. Your AI tool settings and approvals stay in place.
+
+**Uninstall:** if you use the AI tools, [disconnect them first](AGENT-SETUP.md#uninstall). Then run this.
+
+```sh
+~/.local/share/hotsplice/uninstall.sh
+```
+
+## If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `command not found: hotsplice`, or Windows says `hotsplice` isn't recognized | Open a new terminal window. If that doesn't help, repeat the PATH step for your system. |
+| The checksum says `FAILED` or doesn't match | Delete the file and download it again. Don't open it. |
+| `no file was verified` | The download and `SHA256SUMS` aren't in the same folder, or the file was renamed. Move them together and use the original name. |
+| Mac: **Drag Hot/Splice into Applications, open that copy, and try again** | You opened the app from the DMG. Drag it to Applications and open it from there. |
+| Mac or Linux: **Move the existing …** | A different program or an older copy already uses that name. Move the file it names, then try again. |
+| Linux: `version 'GLIBC_2.38' not found` | Your system is older than the build supports. Use a newer release, such as Ubuntu 24.04, or [build from source](#build-from-source). |
+| Linux: **Uninstall the previous copy** | Run the uninstall command above, then `sh install.sh` again. |
+| Windows: `Guided.cmd` closes or can't find `hotsplice.exe` | Extract the whole ZIP first. Running it from inside the ZIP doesn't work. |
+
+For errors about a movie, see [Troubleshooting](TROUBLESHOOTING.md).
+
+## What's in the download
+
+Each package has the `hotsplice` command, the AI tools and their `hotsplice-agent` command, and a `licenses` folder. That folder holds the notices, the agent setup guide and the complete source. The man page and shell completions come with a [source build](#build-from-source).
+
+## Build from source
+
+You build it once, then run it from a terminal. Start with [macOS](#macos), [Linux](#linux-build) or [Windows](#windows-x64).
+
+### macOS
 
 1. Press **Command–Space**, type **Terminal**, and press **Return**. Check the [Mac tools](#mac-tools), then [get the source and downloads](#get-the-source-and-downloads).
 2. Set the oldest macOS version this build targets.
@@ -63,7 +199,7 @@ Hot/Splice is free and open source under the GNU GPL v3, provided as is, without
 
    You should see the Hot/Splice name and a usage list. Try the [quick start](QUICK-START.md) next.
 
-## Linux
+### Linux build
 
 1. Open **Terminal** from your apps menu. Check the [Linux tools](#linux-tools), then [get the source and downloads](#get-the-source-and-downloads).
 2. Build the libraries Hot/Splice uses.
@@ -104,7 +240,7 @@ Hot/Splice is free and open source under the GNU GPL v3, provided as is, without
 
    You should see the Hot/Splice name and a usage list. Try the [quick start](QUICK-START.md) next.
 
-## Windows x64
+### Windows x64
 
 The Windows executable is built on a Mac, then copied to a Windows 10 or later x64 computer.
 
@@ -144,7 +280,7 @@ The Windows executable is built on a Mac, then copied to a Windows 10 or later x
 
    You should see the Hot/Splice name and a usage list. In the [quick start](QUICK-START.md), type `.\hotsplice.exe` wherever it says `hotsplice`. Keep the executable in your working folder or put it on your PATH.
 
-## Get the source and downloads
+### Get the source and downloads
 
 1. In your terminal, go to the folder where you want to keep the source. On a Mac, type `cd` followed by a space, drag that folder from Finder into Terminal, and press **Return**. On Linux, open the folder in your file manager and look for **Open in Terminal**. Choose a path without spaces.
 
@@ -178,11 +314,11 @@ The Windows executable is built on a Mac, then copied to a Windows 10 or later x
 
 Return to your platform’s build steps. If a command fails, fix that step before moving on.
 
-## Tools you need
+### Tools you need
 
 On the build computer, you need Git, Bash, Make, CMake 3.20 or later, C and C++20 compilers, `curl` and `tar` with xz support. Once built, Hot/Splice includes the FFmpeg and json-c code it needs. A separate FFmpeg command is only needed to make the practice clips or to run external checks.
 
-### Mac tools
+#### Mac tools
 
 Install Apple’s command-line tools if they’re missing. Finish the installer that opens.
 
@@ -196,7 +332,7 @@ If you use Homebrew and need CMake, install it with this command. An Intel Mac b
 brew install cmake
 ```
 
-### Linux tools
+#### Linux tools
 
 On Debian or Ubuntu, this is the starting package list. Your compiler needs to support static linking against the C and C++ libraries.
 
@@ -204,7 +340,7 @@ On Debian or Ubuntu, this is the starting package list. Your compiler needs to s
 sudo apt install build-essential cmake curl git xz-utils
 ```
 
-### Windows build on a Mac
+#### Windows build on a Mac
 
 With Homebrew, install CMake and the tools that build Windows executables. These put the `x86_64-w64-mingw32-` compiler tools on your PATH.
 
@@ -212,7 +348,7 @@ With Homebrew, install CMake and the tools that build Windows executables. These
 brew install cmake mingw-w64
 ```
 
-## Use it in another terminal
+### Use it in another terminal
 
 On Mac or Linux, the PATH step lasts for that terminal window. In a new one, open the source folder and repeat the PATH step, or run the executable from its `out/install-*/bin` folder. The install folder also holds the [C SDK](LIBRARY.md), license notices, help for `man` and shell completions.
 
