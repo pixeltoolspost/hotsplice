@@ -1,5 +1,48 @@
 # Changelog
 
+## v0.10.0 — Several fixes, one master (2026-12-29)
+
+**Heads up:** Hot/Splice is provided as is, without warranty. Keep your original master and check every new file in your own editing and QC tools before delivery. Hot/Splice includes no license to codec patents. [Read the notice](https://github.com/pixeltoolspost/hotsplice/blob/main/NOTICE).
+
+- Added up to 32 picture and PCM sound fixes in one run for MOV masters, written to one new file.
+- Added editor shorthand, including keypad timecode, In and Out marks and durations, with a preview of the exact range.
+- Added speaker names and whole-track ranges for routing audio, such as sending the left channel of a fix to the left channel of a stem.
+- Added camera, reel and color information to `describe` and the preview.
+- Added support for matching embedded ICC color profiles in ProRes picture fixes.
+- Added a warning when the master's timecode isn't linked to the picture, doesn't match its clock or stops early. The new file keeps the timecode as it was.
+- Added a second, separate check of every repaired MOV. It reads your files again and works out the result from the frames and samples you asked for.
+- Added HDR10 picture fixes in ProRes and DNxHR. The new file keeps the master's HDR values, and a fix with different values is refused with the setting to change.
+- Added a picture levels check. If a fix has the right color tags and was exported at the wrong data levels, Hot/Splice stops before writing and says what to change. It never changes the levels itself.
+- When a picture fix doesn't match, the message now shows what your master has, what your fix has and what to change. See [match your export](docs/MATCH-YOUR-EXPORT.md).
+- Fixed some DaVinci Resolve masters being refused with "unsupported track header" because their sound runs a tiny fraction of a frame past the picture. This affects 0.9.0.
+- Error messages now give the reason without `--verbose`.
+
+### Mac
+
+- Fixed some masters being refused because macOS had added its own `com.apple.provenance` attribute to the new file. This affects 0.9.0.
+
+### Windows
+
+- Fixed the AI tools running a program planted in the media folder when they looked for Hot/Splice or Python. This affects 0.9.0, so [update if you use them](SECURITY.md#fixed-in-0100).
+
+### DNx MOV
+
+- Added picture and PCM sound fixes for matching DNxHD MOVs in HD and DNxHR MOVs from SD to 8K, in the [listed sizes, rates and types](docs/FORMATS.md#dnxhd-and-dnxhr-mov).
+- Tested with every DNxHR type and most DNxHD types from DaVinci Resolve 21.2.2, and with files made by FFmpeg. DNxHD types that store a narrower picture are refused. Media Composer exports are untested.
+- DNx 4:4:4 can hold RGB or YCbCr. Hot/Splice reads which one from the pictures and refuses a fix that doesn't match the master.
+
+### MXF beta
+
+- Added picture fixes for matching ProRes and DNx masters in OP1a MXF, and for DNx picture files in OP-Atom, within the [tested limits](docs/MXF.md).
+- Added PCM sound fixes for OP1a MXF masters.
+- Tested with exports from DaVinci Resolve 21.2.2 and files from FFmpeg and BBC bmx. Files from Media Composer are untested. An MXF master takes one fix at a time.
+
+### CineForm MOV beta
+
+- Added picture fixes for matching progressive CineForm MOVs written by the same version of FFmpeg, in the [listed sizes and rates](docs/FORMATS.md#cineform-mov-beta) from SD to 8K and up to 120 fps. The picture can be 10-bit 4:2:2, or 12-bit RGB with or without alpha.
+- CineForm exports from Premiere, Resolve and GoPro are untested and may be refused.
+- Added progress and Ctrl+C while CineForm files are checked. Every stored frame is scanned, so long files take a while.
+
 ## v0.9.0 beta — Fix it without the full render (2026-12-28)
 
 **Heads up:** This is a beta, with builds for Mac, Windows and Linux. Keep your original master and check every new file before you deliver it.

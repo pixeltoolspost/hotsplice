@@ -1,6 +1,8 @@
 # What you can fix
 
-The picture examples start with a finished ProRes MOV. Export each fix with the master's picture settings and the same number of frames as the section you're replacing. A picture-only export is enough. Choose a new output name.
+The picture examples start with a finished MOV master in a [supported format](FORMATS.md). Export each fix with the master's picture settings and the same number of frames as the section you're replacing. A picture-only export is enough. Choose a new output name.
+
+The same commands work on an [MXF master](MXF.md) (beta), one fix at a time.
 
 Each repair below writes a new movie and leaves `master.mov` alone. For a picture fix, the compressed pictures outside the fix come from the master, along with its sound, timecode and other supported tracks. The numbers below are example positions counted from the first displayed picture, which is frame 0.
 
@@ -26,7 +28,7 @@ The shots before and after the title keep their original pictures.
 
 ## Repair a one-frame render glitch
 
-QC catches a bad frame at 122. Re-render just that frame as a one-frame ProRes MOV called `frame.mov`.
+QC catches a bad frame at 122. Re-render just that frame as a one-frame MOV called `frame.mov`, using the master's codec and settings.
 
 ```sh
 hotsplice -i master.mov -patch frame.mov -at 122 glitch-fixed.mov
@@ -46,7 +48,7 @@ The other shots and the timeline length stay the same.
 
 ## Cover a logo or blur a face
 
-Make the change in your finishing application and export the affected shot as `blur.mov`. Here it starts at frame 24. For separate shots, make one repair at a time using the [user guide](USER-GUIDE.md#more-than-one-fix).
+Make the change in your finishing application and export the affected shot as `blur.mov`. Here it starts at frame 24. For separate shots, put them in [one fix list](COMMON-TASKS.md#put-several-fixes-in-one-new-master).
 
 ```sh
 hotsplice -i master.mov -patch blur.mov -at 24 clearance-fixed.mov

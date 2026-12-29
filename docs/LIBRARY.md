@@ -6,6 +6,8 @@ Call the CLI with `--json` from a script or link the static C library. Both rout
 
 The command prints one JSON result to stdout. It contains `version` (the envelope schema), `status` (the exit code), `result` and `message`. Treat a nonzero process exit or status as a failure. An operation such as donor check, batch or verify can include diagnostic data in `result` even when it fails. Preserve stderr for diagnostics instead of merging it into stdout.
 
+If the levels of a picture fix look wrong, a preview has `levels_warning` and `"levels_accepted": false` in `result`. A write returns status 3 with the same fields and creates no file. A plan still returns status 0, with the warning in `message`. `levels_note` carries advice that doesn't stop the write. Show the warning to a person. After they accept it, use `--accept-levels`, or `HOTSPLICE_ACCEPT_LEVELS` in the C library. A batch refuses the flag. See [data levels](MATCH-YOUR-EXPORT.md#data-levels).
+
 After a successful JSON plan, save the `plan_text` string as-is. That's the text `apply` and `verify` expect. This example uses `jq` and creates a new plan file.
 
 ```sh
@@ -33,17 +35,37 @@ out/c-example/splice_c master.mov fix.mov 72 c-output.mov
 
 | Operation | Request fields |
 | --- | --- |
-| `HOTSPLICE_INSPECT`, `HOTSPLICE_DESCRIBE` | `input` for a supported MOV or PCM WAVE |
+| `HOTSPLICE_INSPECT`, `HOTSPLICE_DESCRIBE` | `input` for a supported MOV, MXF or PCM WAVE |
 | `HOTSPLICE_CHECK_DONOR` | `master`, `patch` |
 | `HOTSPLICE_RESOLVE_TIMECODE` | `input`, `position`, `first` for offset magnitude. Set `HOTSPLICE_NEGATIVE_SLATE_OFFSET` when subtracting. |
 | `HOTSPLICE_PLAN` | `master`, `patch`, `first`, `end`, `patch_first` |
 | `HOTSPLICE_SPLICE` | `master`, `patch`, `position`, `output` |
 | `HOTSPLICE_SPLICE_AUDIO` | `master`, `patch`, `output`, optional channel routes in `input`. Use `position` or set `HOTSPLICE_AUDIO_SAMPLE_START` and put the start in `first`. Sample count goes in `end` and the fix offset in `patch_first`. To set a fade, use `audio_fade_samples` with `HOTSPLICE_AUDIO_FADE`. |
-| `HOTSPLICE_APPLY`, `HOTSPLICE_VERIFY` | `input` plan, `output` MOV |
+| `HOTSPLICE_APPLY`, `HOTSPLICE_VERIFY` | `input` plan, `output` MOV or MXF |
 | `HOTSPLICE_BATCH` | `input` batch list |
 
 Zero-initialize the request and result and set both structs' size and ABI version. Request strings are borrowed UTF-8. Result strings belong to the library. Copy any text you need and call `hotsplice_result_dispose` before reusing the result.
 
 Callbacks run synchronously on the calling thread. Return nonzero from `should_cancel` to request cancellation. Concurrent calls use separate requests, results, callback state and output paths. Keep the process working directory fixed or use absolute paths.
 
-The library is [GPL-3.0-only](../LICENSE).
+The library is [GPL-3.0-only](../LICENSE) and comes without warranty. The [notice](../NOTICE) covers codecs, patents and trademarks.
+
+## Several fixes from another program
+
+For a subprocess integration, call `hotsplice --json plan-many MASTER FIXES.json` with the
+[fix list schema](CLI.md#several-fixes-to-one-master). Save the returned `plan_text` exactly.
+Show each resolved edit from `result.edits`, including its donor, picture range or PCM sample
+range and channel routes, and the intended output path. Obtain approval for the exact plan,
+output and verification mode. Use `hotsplice --json apply --dry-run PLAN OUTPUT` for a
+destination-aware preview. After approval, call `hotsplice --json --progress apply PLAN OUTPUT`.
+To check a finished movie, call `hotsplice --json --progress verify PLAN OUTPUT`. An exit status
+of zero plus `result.media_verified` confirms verification. Keep the original inputs available
+for both calls. Use the saved plan even if the editable fix list changes afterward.
+
+The C ABI offers `HOTSPLICE_PLAN_MANY` and `HOTSPLICE_SPLICE_MANY` with the existing
+`hotsplice_request_v1` layout. Set `master` and `input` (the fix-list path, or the UTF-8 JSON
+array with `HOTSPLICE_PLAN_TEXT`). Set `output` for `HOTSPLICE_SPLICE_MANY`. Plan creation
+returns the canonical version 4 JSON in `hotsplice_result_v1.json`. Existing
+`HOTSPLICE_APPLY` and `HOTSPLICE_VERIFY` accept the saved version 4 plan path.
+For approved workflows, pass the previewed plan into the existing apply operation.
+Release results with `hotsplice_result_dispose`. No request layout change is required.

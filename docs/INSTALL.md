@@ -1,6 +1,20 @@
 # Install Hot/Splice
 
-Ready-made builds for Mac, Windows and Linux are on the [release page](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0). This guide builds Hot/Splice from source. You build it once, then run it from a terminal. Start with [macOS](#macos), [Linux](#linux) or [Windows](#windows-x64).
+## Download a ready-made build
+
+Get the file for your computer from the [release page](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.10.0).
+
+| System | What to do |
+| --- | --- |
+| Mac, macOS 13 or later | Open the DMG, drag **Hot/Splice** to **Applications**, then open it. |
+| Windows, 64-bit | Extract the whole ZIP, then double-click `Guided.cmd`. |
+| Linux, Intel, AMD or ARM64 | Extract the archive and run `./payload/hotsplice` in that folder. It needs glibc 2.38 or newer, such as Ubuntu 24.04. |
+
+To update, replace the old copy with the new one. If you use the AI tools, run [setup](AGENT-SETUP.md#first-approved-fix) again after updating. On Windows, [do this if you have 0.9.0](../SECURITY.md#fixed-in-0100).
+
+The rest of this guide builds Hot/Splice from source. You build it once, then run it from a terminal. Start with [macOS](#macos), [Linux](#linux) or [Windows](#windows-x64).
+
+Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](../NOTICE).
 
 ## macOS
 
@@ -204,4 +218,9 @@ On Mac or Linux, the PATH step lasts for that terminal window. In a new one, ope
 
 ## Tested platforms
 
-This beta was built and run on macOS with Apple silicon. The build targets macOS 13 or later. Windows and Linux builds are in beta. Intel Macs are untested.
+| System | Tested on |
+| --- | --- |
+| Mac | Apple silicon, macOS 26.7.1. The build targets macOS 13 or later. Older versions and Intel Macs are untested. |
+| Windows x64 | Windows build 26300 |
+| Linux x86-64 | Ubuntu 24.04 under WSL2 |
+| Linux ARM64 | Debian 13 in a virtual machine |

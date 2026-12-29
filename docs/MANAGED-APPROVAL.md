@@ -1,6 +1,6 @@
 # Managed Hot/Splice approval
 
-The 0.9.0 beta uses typed terminal approval. This page documents the optional managed component for developers.
+Hot/Splice uses typed terminal approval. This page documents the optional managed component for developers.
 
 Picture fixes can run with typed terminal confirmation. Linux and installs without the managed helper use that workflow. A process with unrestricted access to your account can answer the typed challenge or change the approval database. Use a sandboxed agent or an MCP-only client and keep native write commands, the approval database and client configuration out of its reach.
 
@@ -18,7 +18,7 @@ A process with the same unrestricted user rights can still request an OS prompt,
 
 ## Install and enroll
 
-Build current source with `-DHOTSPLICE_MANAGED_APPROVAL=ON` and stage the optional component. The ordinary beta build leaves the option off.
+Build current source with `-DHOTSPLICE_MANAGED_APPROVAL=ON` and stage the optional component. The ordinary build leaves the option off.
 
 ```sh
 cmake --build BUILD_DIR --config Release
