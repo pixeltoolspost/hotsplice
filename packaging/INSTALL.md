@@ -9,7 +9,7 @@ Hot/Splice is free, open source software under the GNU General Public License v3
 3. To use the CLI from Terminal, click **Enable Terminal Commands** in the Hot/Splice window. Open a new Terminal window and run `hotsplice --help`. Setup supports the default macOS zsh and bash shells and runs as your current user.
 4. To remove the Terminal commands, first choose **Hot/Splice → Remove Terminal Commands** in the app menu. Then move the app to Trash.
 
-Windows and Linux are in testing.
+Windows and Linux builds are in beta.
 
 ## Optional agent setup
 

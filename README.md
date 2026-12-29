@@ -17,9 +17,18 @@ Export just the fix. Hot/Splice writes to a new file and leaves your original al
 ![For macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-lightgrey)
 ![Status: beta](https://img.shields.io/badge/status-beta-orange)
 
-[Build it on your Mac](#build-it-on-your-mac) · [Your first fix](#your-first-fix) · [Common tasks](#common-tasks) · [What you can fix](#what-you-can-fix) · [Supported files](#supported-files) · [Questions](#questions) · [Report a bug](#support)
+[Download](#download) · [Your first fix](#your-first-fix) · [Common tasks](#common-tasks) · [What you can fix](#what-you-can-fix) · [Supported files](#supported-files) · [Questions](#questions) · [Report a bug](#support)
 
-**Tested on macOS.** Windows and Linux are in testing. Ready-made Windows, Mac and Linux builds coming soon.
+## Download
+
+| System | File | To start |
+| --- | --- | --- |
+| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.9.0/hotsplice-0.9.0-macos-universal.dmg) | Open it, drag Hot/Splice to Applications, then open it |
+| Windows, 64-bit | [ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.9.0/hotsplice-0.9.0-windows-x64-unsigned.zip) | Extract the whole ZIP, then double-click `Guided.cmd` |
+| Linux, Intel or AMD | [tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.9.0/hotsplice-0.9.0-linux-x86_64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+| Linux, ARM64 | [tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.9.0/hotsplice-0.9.0-linux-arm64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+
+This is a beta. The Windows build isn't signed yet, so Windows may warn you before it runs. Intel Macs are untested. The Linux builds need glibc 2.38 or newer, such as Ubuntu 24.04. [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.9.0/SHA256SUMS).
 
 The master is rendered. Then you spot the missing graphic. Export just the corrected frames with the same picture settings. Hot/Splice writes a new file, copies the untouched picture frames without re-encoding them, and keeps the original master intact.
 
@@ -33,7 +42,7 @@ The fix starts at `01:00:03:00`. The new movie uses the master’s picture befor
 
 ## Build it on your Mac
 
-You build Hot/Splice once from Terminal, then run it. You need Apple's command-line tools (`xcode-select --install`) and CMake (with [Homebrew](https://brew.sh), `brew install cmake`).
+You only need this if you would rather build from source. You build Hot/Splice once from Terminal, then run it. You need Apple's command-line tools (`xcode-select --install`) and CMake (with [Homebrew](https://brew.sh), `brew install cmake`).
 
 Pick a folder whose path has no spaces, then run these one at a time. If one fails, fix it before moving on.
 
@@ -108,7 +117,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 | Placing the fix by timecode, including drop-frame, or by frame number | Changing the length of the master. A fix replaces the same number of frames. |
 | PCM audio fixes from a MOV or WAV, down to one channel | Replacing compressed audio such as AAC |
 | Guided mode in Terminal, with a review step before anything is written | A desktop window with a preview |
-| Building from source on an Apple silicon Mac | Ready-made builds for Windows, Mac and Linux |
+| Ready-made builds for Mac, Windows and Linux | A signed Windows build |
 
 The [roadmap](ROADMAP.md) has the order we plan to add these in. Plans can change.
 

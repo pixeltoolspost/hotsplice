@@ -1,6 +1,6 @@
 # Quick start
 
-[Build Hot/Splice from source](INSTALL.md), then run this in a terminal. You can also [make sample files](#try-it-without-your-own-footage) to try a repair.
+[Download Hot/Splice](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0) or [build it from source](INSTALL.md), then run this in a terminal. You can also [make sample files](#try-it-without-your-own-footage) to try a repair.
 
 ```sh
 hotsplice

@@ -2,7 +2,7 @@
 
 ## v0.9.0 beta — Fix it without the full render (2026-12-28)
 
-**Heads up:** This beta is tested on macOS. Windows and Linux are in testing. Ready-made Windows, Mac and Linux builds coming soon. Keep your original master and check every new file before you deliver it.
+**Heads up:** This is a beta, with builds for Mac, Windows and Linux. Keep your original master and check every new file before you deliver it.
 
 - Added frame replacement in ProRes masters while preserving the original file.
 - Added PCM sound fixes, from a single line on one channel up to whole stems.

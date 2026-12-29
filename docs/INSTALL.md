@@ -1,6 +1,6 @@
 # Install Hot/Splice
 
-This guide builds Hot/Splice from source. You build it once, then run it from a terminal. Start with [macOS](#macos), [Linux](#linux) or [Windows](#windows-x64). This beta is tested on macOS. Windows and Linux are in testing. Ready-made Windows, Mac and Linux builds coming soon.
+Ready-made builds for Mac, Windows and Linux are on the [release page](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0). This guide builds Hot/Splice from source. You build it once, then run it from a terminal. Start with [macOS](#macos), [Linux](#linux) or [Windows](#windows-x64).
 
 ## macOS
 
@@ -204,4 +204,4 @@ On Mac or Linux, the PATH step lasts for that terminal window. In a new one, ope
 
 ## Tested platforms
 
-This beta was built and run on macOS with Apple silicon. The build targets macOS 13 or later. Windows and Linux are in testing. Intel Macs are untested.
+This beta was built and run on macOS with Apple silicon. The build targets macOS 13 or later. Windows and Linux builds are in beta. Intel Macs are untested.

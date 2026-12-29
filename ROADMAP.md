@@ -4,7 +4,7 @@ What the beta does, and what we want to add after it. Plans can change.
 
 ## Now
 
-This beta is tested on macOS. Windows and Linux are in testing.
+This is a beta, with builds for Mac, Windows and Linux.
 
 - **Picture fixes in ProRes.** Replace frames in a finished ProRes MOV.
 - **Sound fixes in PCM.** Replace part of a mix, a stem or a single channel.
@@ -15,7 +15,7 @@ See [supported files](docs/FORMATS.md), [current limits](docs/LIMITS.md) and the
 
 ## Next
 
-- **Ready-made builds.** For Windows, Mac and Linux, coming soon.
+- **A signed Windows build.**
 - **Built-in bug report.** For now, report bugs through [GitHub Issues](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) or email [jason@pixeltoolspost.com](mailto:jason@pixeltoolspost.com).
 
 ### Planned formats, in order
