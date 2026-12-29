@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-only
+_hotsplice_complete() {
+    local current="${COMP_WORDS[COMP_CWORD]}" command="${COMP_WORDS[1]-}" choices word count=0
+    COMPREPLY=()
+    if [[ $COMP_CWORD == 1 || $current == -* ]]; then
+        case "$command" in
+            describe|inspect|check-donor|plan) choices='--json --verbose --help' ;;
+            timecode) choices='--slate-offset --json --verbose --help' ;;
+            verify) choices='--full-decode --json --progress --verbose --help' ;;
+            apply|batch) choices='--dry-run --full-decode --json --progress --verbose --help' ;;
+            *) choices='help inspect describe check-donor timecode plan splice audio apply verify batch -i -patch -audio -at -at-sample -from-sample -samples -map-a --fade --dry-run --full-decode --json --progress --verbose --help' ;;
+        esac
+        while IFS= read -r word; do COMPREPLY[count++]="$word"; done < <(compgen -W "$choices" -- "$current")
+    fi
+}
+complete -o default -F _hotsplice_complete @MEDIA_PATCH_CLI_NAME@

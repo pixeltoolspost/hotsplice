@@ -1,0 +1,16 @@
+{
+  "name": "hotsplice-local",
+  "owner": {
+    "name": "PixelTools"
+  },
+  "metadata": {
+    "description": "Use when checking a donor, resolving timecode, or patching and verifying a finished master with Hot/Splice."
+  },
+  "plugins": [
+    {
+      "name": "hotsplice",
+      "source": "./plugins/hotsplice",
+      "description": "Use when checking a donor, resolving timecode, or patching and verifying a finished master with Hot/Splice."
+    }
+  ]
+}

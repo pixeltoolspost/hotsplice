@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-only
+cmake_minimum_required(VERSION 3.20)
+project(HotspliceExample LANGUAGES C CXX)
+find_package(Hotsplice CONFIG REQUIRED)
+add_executable(splice_c splice.c)
+target_compile_features(splice_c PRIVATE c_std_11)
+target_link_libraries(splice_c PRIVATE Hotsplice::engine)
+if(MINGW)
+    target_link_options(splice_c PRIVATE -static -municode)
+endif()

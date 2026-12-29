@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+if(NOT TARGET Hotsplice::dependencies)
+    add_library(Hotsplice::dependencies INTERFACE IMPORTED)
+    set(_hotsplice_archives "@hotsplice_archive_names@")
+    list(TRANSFORM _hotsplice_archives PREPEND "@PACKAGE_hotsplice_dependency_dir@/")
+    target_link_libraries(Hotsplice::dependencies INTERFACE ${_hotsplice_archives})
+    unset(_hotsplice_archives)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/HotspliceTargets.cmake")

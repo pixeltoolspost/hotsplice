@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+operation=$1
+user_dir=$(CDPATH='' cd -- "$2" && pwd -P)
+profile=$3
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+bin="$user_dir/.local/bin"
+# shellcheck disable=SC2016
+marker='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # Hot/Splice'
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+case "$operation" in add|remove) ;; *) fail 'Choose add or remove.' ;; esac
+case "$dir" in
+    "/Applications/Hot-Splice.app/Contents/Resources"|"$user_dir/Applications/Hot-Splice.app/Contents/Resources") ;;
+    *) fail 'Drag Hot/Splice into Applications, open that copy, and try again.' ;;
+esac
+if [ -L "$profile" ]; then
+    [ -f "$profile" ] || fail "The shell profile link '$profile' has no regular file target."
+    remaining=40
+    while [ -L "$profile" ]; do
+        [ "$remaining" -gt 0 ] || fail 'Too many shell profile links.'
+        target=$(readlink "$profile")
+        case "$target" in
+            /*) profile=$target ;;
+            *) profile="$(dirname -- "$profile")/$target" ;;
+        esac
+        remaining=$((remaining - 1))
+    done
+fi
+if [ -e "$profile" ] && [ ! -f "$profile" ]; then
+    fail "The shell profile '$profile' needs manual editing. Add '$dir' to PATH."
+fi
+for utility in hotsplice hotsplice-agent; do
+    link="$bin/$utility"
+    if [ -e "$link" ] || [ -L "$link" ]; then
+        [ -L "$link" ] && [ "$(readlink "$link")" = "$dir/$utility" ] ||
+            fail "Move the existing '$link' before changing Hot/Splice Terminal commands."
+    fi
+done
+if [ "$operation" = add ]; then
+    mkdir -p "$bin"
+    for utility in hotsplice hotsplice-agent; do
+        if [ ! -L "$bin/$utility" ]; then
+            ln -s "$dir/$utility" "$bin/$utility"
+        fi
+    done
+    if [ ! -f "$profile" ] || ! grep -Fxq "$marker" "$profile"; then
+        printf '\n%s\n' "$marker" >> "$profile"
+    fi
+    printf '%s\n' 'Terminal commands are ready. Open a new Terminal window and run hotsplice --help.'
+else
+    if [ -f "$profile" ] && grep -Fxq "$marker" "$profile"; then
+        scratch=$(mktemp "${profile}.hotsplice.XXXXXXXX")
+        trap 'rm -f "$scratch"' EXIT
+        cp -p "$profile" "$scratch"
+        awk -v marker="$marker" '$0 != marker' "$profile" > "$scratch"
+        mv "$scratch" "$profile"
+    fi
+    for utility in hotsplice hotsplice-agent; do
+        if [ -L "$bin/$utility" ]; then
+            rm "$bin/$utility"
+        fi
+    done
+    printf '%s\n' 'Removed Hot/Splice Terminal commands.'
+fi

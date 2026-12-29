@@ -1,0 +1,8 @@
+# Hot/Splice
+
+> Use when checking a donor, resolving timecode, or patching and verifying a finished master with Hot/Splice.
+
+## Agent workflow
+
+- [Setup and command examples](../../docs/AGENT-SETUP.md): Install a client and run a first approved fix.
+- [Agent instructions](../skills/hotsplice.md): Timecode, donor checks, local approval, and verification.

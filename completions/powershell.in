@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+Register-ArgumentCompleter -Native -CommandName '@MEDIA_PATCH_CLI_NAME@','@MEDIA_PATCH_CLI_NAME@.exe' -ScriptBlock {
+    param([string]$wordToComplete, $commandAst, $cursorPosition)
+    $arguments = @('help', 'inspect', 'describe', 'check-donor', 'timecode', 'plan', 'splice', 'audio', 'apply', 'verify', 'batch',
+                   '-i', '-patch', '-audio', '-at', '-at-sample', '-from-sample', '-samples', '-map-a',
+                   '--fade', '--help', '--verbose', '--json', '--progress', '--dry-run', '--full-decode', '--slate-offset')
+    foreach ($argument in $arguments) {
+        if ($argument.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase)) {
+            [System.Management.Automation.CompletionResult]::new($argument, $argument, 'ParameterValue', $argument)
+        }
+    }
+}

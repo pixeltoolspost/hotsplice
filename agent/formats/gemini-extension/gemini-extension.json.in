@@ -1,0 +1,6 @@
+{
+  "name": "hotsplice",
+  "version": "@VERSION@",
+  "description": "Use when checking a donor, resolving timecode, or patching and verifying a finished master with Hot/Splice.",
+  "contextFileName": "GEMINI.md"
+}

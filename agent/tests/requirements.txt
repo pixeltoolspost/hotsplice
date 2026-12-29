@@ -1,0 +1,2 @@
+# Test client only. The server has no third-party runtime dependencies.
+mcp==1.27.2

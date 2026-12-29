@@ -1,0 +1,8 @@
+{
+  "name": "hotsplice",
+  "description": "Use when checking a donor, resolving timecode, or patching and verifying a finished master with Hot/Splice.",
+  "author": {
+    "name": "PixelTools"
+  },
+  "license": "GPL-3.0-only"
+}

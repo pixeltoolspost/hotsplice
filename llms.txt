@@ -1,0 +1,18 @@
+# Hot/Splice
+
+> Free GPL-3.0-only CLI and C library by PixelTools for replacing picture frames or PCM audio in a finished ProRes MOV. Hot/Splice writes a new file and verifies it before it gets its final name.
+
+- [Install](docs/INSTALL.md)
+- [Quick start](docs/QUICK-START.md)
+- [Common tasks](docs/COMMON-TASKS.md)
+- [User guide](docs/USER-GUIDE.md)
+- [Picture and audio examples](docs/EXAMPLES.md)
+- [CLI reference](docs/CLI.md)
+- [JSON integration and C library](docs/LIBRARY.md)
+- [Supported formats](docs/FORMATS.md)
+- [Verification](docs/VERIFICATION.md)
+- [Troubleshooting and refusals](docs/TROUBLESHOOTING.md)
+- [Limits](docs/LIMITS.md)
+- [Agent instructions](AGENTS.md)
+- [MCP setup](docs/AGENT-SETUP.md)
+- [Roadmap](ROADMAP.md)

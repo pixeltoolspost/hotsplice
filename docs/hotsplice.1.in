@@ -1,0 +1,119 @@
+.\" SPDX-License-Identifier: GPL-3.0-only
+.TH "@MEDIA_PATCH_CLI_NAME@" 1
+.SH NAME
+@MEDIA_PATCH_CLI_NAME@ \- replace pictures or PCM audio in a finished master
+.SH SYNOPSIS
+.B @MEDIA_PATCH_CLI_NAME@ inspect
+.I INPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@ describe
+.I INPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@ check-donor
+.I MASTER DONOR
+.br
+.B @MEDIA_PATCH_CLI_NAME@ timecode
+.I INPUT LABEL
+.RB [ \-\-slate\-offset
+.IR FRAMES ]
+.br
+.B @MEDIA_PATCH_CLI_NAME@ \-i
+.I MASTER
+.B \-patch
+.I DONOR
+.RB [ \-at
+.IR POSITION ]
+.RB [ \-\-full\-decode ]
+.I OUTPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@ audio \-i
+.I MASTER
+.B \-audio
+.I DONOR
+.RB [ \-map\-a
+.IR DEST=SOURCE ]
+.RB [ \-at
+.IR POSITION | \-at\-sample
+.IR SAMPLE ]
+.I OUTPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@ plan
+.I MASTER DONOR FIRST END DONOR_FIRST
+.br
+.B @MEDIA_PATCH_CLI_NAME@ apply
+.RB [ \-\-full\-decode ]
+.I PLAN OUTPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@ verify
+.RB [ \-\-full\-decode ]
+.I PLAN OUTPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@ batch
+.RB [ \-\-full\-decode ]
+.I LIST.json
+.SH DESCRIPTION
+Hot/Splice writes a new QuickTime movie and verifies it before publication.
+Run it without arguments in a terminal to choose the master and fix, preview the change, and confirm the new output.
+Use a compatible ProRes donor and a fresh output name.
+Frame positions start at zero.
+If the donor and master have the same picture count, direct picture replacement defaults to frame zero.
+For absolute timecode, use a label covered by the master's linked picture clock.
+Use colons for non-drop timecode and a semicolon before the frame digits for drop-frame timecode.
+Use three frame digits at 100 fps or higher.
+A positive slate offset moves a resolved timecode later by that many pictures.
+.PP
+Plan ranges include the first frame and end immediately before the end frame.
+Redirect the plan to a JSON file before passing it to apply or verify.
+If you use the structured JSON envelope, save the decoded
+.B plan_text
+string as the plan file, for example with
+.BR "jq -r .plan_text" .
+Batch accepts a JSON list with master, patch, at, and output in each entry.
+.PP
+To insert a short PCM audio delivery, use its timecode or zero-based master sample index.
+Use \fB\-\-fade SAMPLES\fR to blend the edges of an integer PCM fix.
+A Broadcast WAVE can be placed with
+.BR "\-at bext" .
+Use
+.B \-map\-a
+to name master tracks and channels on the left and donor tracks and channels on the right.
+Track and channel numbers start at one.
+Use
+.B \-from\-sample
+for the zero-based donor start and
+.B \-samples
+for the number of samples to replace.
+Run a command with
+.B \-\-help
+to see a copyable example.
+.SH OPTIONS
+.TP
+.B \-\-full\-decode
+Decode every picture during verification. By default, decode the patch and adjacent pictures.
+.TP
+.B \-\-json
+Write a structured result to standard output and progress events to standard error.
+.TP
+.B \-\-progress
+Include percentages and time estimates during writes and verification.
+.TP
+.B \-\-verbose
+Show technical details in plain output.
+.TP
+.B \-\-dry\-run
+Preview picture or audio changes with splice, audio, apply, or batch without writing any files.
+.SH EXAMPLES
+.nf
+@MEDIA_PATCH_CLI_NAME@ describe master.mov
+@MEDIA_PATCH_CLI_NAME@ check-donor master.mov fix.mov
+@MEDIA_PATCH_CLI_NAME@ \-i master.mov \-patch fix.mov \-at 01:00:03:00 corrected.mov
+@MEDIA_PATCH_CLI_NAME@ audio \-i master.mov \-audio dialogue\-fix.wav \-map\-a 1.1=1.1 \-at 01:00:03:00 corrected.mov
+@MEDIA_PATCH_CLI_NAME@ \-\-dry\-run apply patch.json corrected.mov
+@MEDIA_PATCH_CLI_NAME@ plan master.mov fix.mov 72 96 0 > patch.json
+@MEDIA_PATCH_CLI_NAME@ verify \-\-full\-decode patch.json corrected.mov
+.fi
+.SH EXIT STATUS
+Plain mode returns 0 on success, 2 for a usage error, 130 on Ctrl+C, and 1 for other failures.
+JSON mode returns the status in its result envelope.
+JSON error codes are invalid_argument (2), input_rejected (3), destination_exists (4),
+verification_failed (5), cancelled (6), io_error (7), and internal_error (8).
