@@ -2,9 +2,13 @@
 
 ## v0.10.1 — MXF timecode checks (2026-12-29)
 
-- Fixed MXF repairs landing on the wrong frame when timecode tracks disagree.
-- Fixed MXF timecode searches accepting labels beyond the end of the timecode track.
-- Improved batch jobs, fix lists and AI requests to flag repeated fields before running a fix.
+- Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecodes disagree.
+- Above 30 fps, Hot/Splice now compares an MXF's timecode track with the timecode stamps stored beside the pictures. If they disagree, you can't use timecode to place a fix, find a frame or choose where a fix starts. Up to 30 fps, a disagreement still refuses the whole file, as in 0.10.0.
+- MXF timecode is also refused when Hot/Splice can't read the data that may hold those stamps. At 100, 119.88 and 120 fps, it's refused in any file that has stamps, because Hot/Splice can't check them. The timecode in these files may be right.
+- In the MXF files above that aren't refused outright, `describe` and frame numbers still work, with a warning about the timecode. If you saved a plan for one of them in 0.10.0, make it again.
+- Fixed MXF timecode being accepted after the end of the timecode track. Those labels are now refused.
+- Fixed MXF files up to 30 fps being refused as damaged over timecode flags that don't change the frame.
+- Batch lists, fix lists and saved plans that repeat a field are now refused before any fix runs. They must also be standard JSON, so single-quoted text is refused. AI requests that repeat a field are refused too.
 - Fixed links to the install and repair guides in the downloads.
 
 ## v0.10.0 — Several fixes, one master (2026-12-29)

@@ -44,6 +44,9 @@ If the settings look the same and it's still refused, export the fix from the ap
 | `Master timecode is present but is not linked to the picture.` | The master came that way and the new file keeps it. Place the fix by frame number. |
 | `Master timecode does not match the picture clock.` | The master's timecode runs at a different rate from its picture. The new file keeps it. Place the fix by frame number, and ask whether the delivery needs the timecode corrected. |
 | `Master timecode does not cover every displayed frame.` | The master's timecode stops before the picture does. Use a frame number after that point. |
+| `The MXF holds two timecodes and they disagree.` | Hot/Splice can't tell which one is right. Find the frame by eye and place the fix by frame number, or export the file again. |
+| `Hot/Splice can't read part of the MXF that may hold a second timecode.` | The timecode may be right, but Hot/Splice can't confirm it. Place the fix by frame number. |
+| `Hot/Splice can't check the MXF timecode at this frame rate.` | This happens at 100 fps and above. The timecode may be right. Place the fix by frame number. |
 
 ## Sound
 

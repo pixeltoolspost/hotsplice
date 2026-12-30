@@ -1,6 +1,6 @@
 # MXF masters
 
-> **Known issue in 0.10.0:** if an MXF master's timecode tracks disagree, or stop before the picture does, a fix placed by timecode can land on the wrong frame and still pass the check. Until 0.10.1, give MXF positions as frame numbers and watch the start and end of the fix. Separately, in a batch file, list `at` only once per job.
+> **Fixed in 0.10.1:** in 0.10.0, if an MXF master's timecodes disagreed, or its timecode stopped before the picture did, a fix placed by timecode could land on the wrong frame and still pass the check. If you placed an MXF fix by timecode in 0.10.0, watch its start and end. Separately, a batch job that listed `at` twice used the last one. 0.10.1 refuses it.
 
 Hot/Splice™ can replace pictures or PCM sound in a finished MXF master and write a new MXF. MXF support is in beta, so we've listed what we tested and what we haven't.
 
@@ -14,7 +14,7 @@ Hot/Splice™ can replace pictures or PCM sound in a finished MXF master and wri
 | DNxHR | LB, SQ, HQ, HQX and 444. A 444 fix has to match the master's color model, RGB or YCbCr. |
 | ProRes | 422 Proxy, LT, 422, HQ, 4444 and 4444 XQ, in OP1a. |
 | Sound | PCM repairs in OP1a at 16, 24 or 32 bits. |
-| Timecode | Drop-frame and non-drop. You can place a fix by timecode or by frame number. |
+| Timecode | Drop-frame and non-drop. You can place a fix by timecode or by frame number. At 100 fps and above, use a frame number if Hot/Splice says it can't check the timecode. |
 
 Tests use files from DaVinci Resolve 21.2.2, FFmpeg and BBC bmx, plus one sample each from Premiere Pro and Compressor. No Media Composer file has been tested. No repaired MXF has been imported into an editing system yet, so test one of yours first.
 
