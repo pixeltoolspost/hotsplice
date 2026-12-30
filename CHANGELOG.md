@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Fixed timecode being refused in MXF files from DaVinci Resolve above 30 fps, and at any frame rate when the file crosses midnight. Resolve writes the timecode stamps beside its pictures in its own way. Hot/Splice now reads them, and still refuses timecode when they could also mean another frame.
-- CineForm MOVs from DaVinci Resolve, Adobe After Effects and Media Encoder, and the GoPro CineForm codec now take picture fixes. Before, only files written by FFmpeg did. [Formats](docs/FORMATS.md#cineform-mov) lists what was tested. A current version of Premiere Pro hasn't been tested yet.
-- CineForm now works at more frame sizes and at any constant frame rate, with any `nclc` color tag.
+- MXF files with a single frame at 48, 50, 59.94 or 60 fps now refuse timecode when their only stamp could name two different frames. Use a frame number. Nothing changes for files with two or more frames.
+- CineForm MOVs from DaVinci Resolve, Adobe After Effects and Media Encoder, and the GoPro CineForm codec now take picture fixes. Before, only files written by FFmpeg did. [Formats](docs/FORMATS.md#cineform-mov) lists the files each app was tested with. A current version of Premiere Pro hasn't been tested yet.
+- CineForm now works at more frame sizes and at any constant frame rate, with no color tag or a standard `nclc` tag that matches in both files.
 - Older QuickTime layouts from Resolve and Adobe apps are now read.
 - Fixed OP-Atom MXF files from Avid Media Composer being refused as damaged when Avid pads the end of the picture data.
 - Fixed narrow DNxHD in MXF, such as 960 × 720, being refused when Adobe Media Encoder labels it with its display width.
@@ -26,7 +27,7 @@
 - Fixed MXF files up to 30 fps being refused over timecode flags that don't change the frame.
 - Batch lists, fix lists and saved plans that repeat a field are now refused before any fix runs. They must also be standard JSON, so single-quoted text is refused. AI requests that repeat a field are refused too.
 - Fixed links to the install and repair guides in the downloads.
-- MXF and CineForm MOV support no longer carries a beta label. The limits in [MXF masters](docs/MXF.md) and [Formats](docs/FORMATS.md#cineform-mov) still apply.
+- MXF and CineForm MOV support no longer carries a beta label in the app or the guides. JSON output and saved plans still say `"picture_repair_support":"beta"`, so scripts that read them keep working. The limits in [MXF masters](docs/MXF.md) and [Formats](docs/FORMATS.md#cineform-mov) still apply.
 
 ## v0.10.0 — Several fixes, one master (2026-12-29)
 

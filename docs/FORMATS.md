@@ -131,17 +131,18 @@ Picture fixes work on CineForm MOVs from editing apps and from FFmpeg.
 | Scan and aspect | Progressive, square pixels, full frame |
 | Picture | 10-bit YCbCr 4:2:2, 12-bit RGB 4:4:4, or 12-bit RGBA 4:4:4:4 |
 | Quality | Any, when the master and the fix use the same setting |
-| Color tags | None, or the same `nclc` tag in both files |
+| Color tags | None, or the same `nclc` tag in both files, with standard color codes |
 | Timecode | Frame numbers or a matching linked timecode track, including drop-frame |
 
 Export the fix from the same app as the master, with the same settings. Resolve can store display curves
 inside each CineForm picture. If those differ between the two files, Hot/Splice refuses the fix.
 
-These writers were tested with real files:
+These writers were tested with real files. In the Adobe tests the fix came from another part of the same file,
+so a master and a fix exported separately from an Adobe app haven't been tested:
 
 | Writer | Tested |
 | --- | --- |
-| DaVinci Resolve 21.2.2 | HD, 1998 × 1080, UHD and DCI 4K exports, 10-bit YUV and 16-bit RGB, 23.976, 25 and 29.97 fps. HD at all five quality settings. RGB with alpha in HD and UHD |
+| DaVinci Resolve 21.2.2 | HD, 1998 × 1080, UHD and DCI 4K timelines, 10-bit YUV and 16-bit RGB, 23.976, 25 and 29.97 fps. HD at all five quality settings. RGB with alpha in HD and UHD |
 | DaVinci Resolve in 2015 | HD exports, 10-bit YUV and 16-bit RGB, 23.976 and 24 fps |
 | Adobe After Effects and Media Encoder | HD RGBA exports from 2015 to 2018, 23.976 and 25 fps |
 | GoPro CineForm codec for QuickTime | HD 10-bit files, 23.976 and 29.97 drop-frame |
@@ -149,7 +150,7 @@ These writers were tested with real files:
 | FFmpeg 9.0.2 | SD to 8K, 13 quality settings, 23.976 to 120 fps |
 
 GoPro's open-source encoder, which these apps are built on, was also tested at six quality settings and other
-frame sizes. CineForm from a current version of Premiere Pro hasn't been tested yet.
+frame sizes. Resolve stores 1998 × 1080 pictures 2000 pixels wide and shows them as 1998. CineForm from a current version of Premiere Pro hasn't been tested yet.
 
 Interlaced, 3D and protected CineForm, and CineForm in AVI or MXF, are refused. So are sound fixes in a CineForm
 master. See [verification](VERIFICATION.md#cineform-mov) for details.
