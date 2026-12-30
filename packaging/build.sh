@@ -63,6 +63,7 @@ if [[ -f agent/hotsplice_agent.py ]]; then
     cp docs/art/claude-approve-fix.png "$payload/licenses/art/"
     cp LICENSE "$payload/LICENSE"
 fi
+python3 packaging/check-doc-links.py "$payload"
 
 build_cli() {
     local build=$1

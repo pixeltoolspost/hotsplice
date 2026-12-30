@@ -31,7 +31,7 @@ def files():
         "llms.txt": (
             "# Hot/Splice\n\n> " + DESCRIPTION + "\n\n"
             "## Agent workflow\n\n"
-            "- [Setup and command examples](../../docs/AGENT-SETUP.md): Install a client and run a first approved fix.\n"
+            "- [Setup and command examples](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/AGENT-SETUP.md): Install a client and run a first approved fix.\n"
             "- [Agent instructions](../skills/hotsplice.md): Timecode, donor checks, multi-fix plans, local approval, and verification.\n"
         ),
         marketplace + ".claude-plugin/marketplace.json": formatted({

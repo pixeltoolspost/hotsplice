@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.10.1 — MXF timecode checks (2026-12-29)
+
+- Fixed MXF repairs landing on the wrong frame when timecode tracks disagree.
+- Fixed MXF timecode searches accepting labels beyond the end of the timecode track.
+- Improved batch jobs, fix lists and AI requests to flag repeated fields before running a fix.
+- Fixed links to the install and repair guides in the downloads.
+
 ## v0.10.0 — Several fixes, one master (2026-12-29)
 
 **Heads up:** Hot/Splice is provided as is, without warranty. Keep your original master and check every new file in your own editing and QC tools before delivery. Hot/Splice includes no license to codec patents. [Read the notice](https://github.com/pixeltoolspost/hotsplice/blob/main/NOTICE).

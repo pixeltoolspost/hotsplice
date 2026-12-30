@@ -1,6 +1,6 @@
 # Managed Hot/Splice approval
 
-Hot/Splice 0.10.0 uses [typed terminal approval](AGENT-SETUP.md#how-approval-works). The downloads don't include managed approval, which replaces the typed answer with Touch ID or Windows Hello. This page is for developers and administrators who build and sign it themselves.
+Hot/Splice 0.10.1 uses [typed terminal approval](AGENT-SETUP.md#how-approval-works). The downloads don't include managed approval, which replaces the typed answer with Touch ID or Windows Hello. This page is for developers and administrators who build and sign it themselves.
 
 Linux and installs without the managed helper use typed confirmation. A process with unrestricted access to your account can answer the typed challenge or change the approval database. Use a sandboxed agent or an MCP-only client and keep native write commands, the approval database and client configuration out of its reach.
 

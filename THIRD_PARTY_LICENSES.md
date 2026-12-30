@@ -11,8 +11,8 @@ The Hot/Splice source is licensed under [GPL-3.0-only](LICENSE). The combined ex
 | Windows MinGW-w64 and GNU compiler runtimes | The static Windows target incorporates toolchain runtime objects and imports Windows system DLLs. Keep the toolchain component notices for a redistributed build. |
 
 The CineForm packet validator uses the reduced FFmpeg table-18 codebook
-in [cfhd_vlc.hpp](src/codecs/cfhd_vlc.hpp) and the FFmpeg encoder quantization
-tables in [cfhd_quantizers.hpp](src/codecs/cfhd_quantizers.hpp), both under LGPL-2.1-or-later. The
+in [cfhd_vlc.hpp](https://github.com/pixeltoolspost/hotsplice/blob/main/src/codecs/cfhd_vlc.hpp) and the FFmpeg encoder quantization
+tables in [cfhd_quantizers.hpp](https://github.com/pixeltoolspost/hotsplice/blob/main/src/codecs/cfhd_quantizers.hpp), both under LGPL-2.1-or-later. The
 GoPro CineForm SDK is available under Apache-2.0 or MIT. Hot/Splice
 incorporates no SDK code or binaries. GoPro and CineForm are trademarks
 of GoPro, Inc. Their use identifies the codec and implies no affiliation.

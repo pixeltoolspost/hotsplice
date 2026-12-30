@@ -29,7 +29,7 @@ issues = b"Bugs and ideas: https://github.com/pixeltoolspost/hotsplice/issues/ne
 assert call("about") == call("--version") + full_notice + issues + b"\n"
 assert call("--help").rstrip().endswith(issues)
 assert notice.encode() in call("--version")
-assert result("--version")["result"] == {"version": "0.10.0", "notice": notice}
+assert result("--version")["result"] == {"version": "0.10.1", "notice": notice}
 assert result("about", status=0)["result"]["notice"] == notice
 assert call() == call("--help")
 assert len(call().decode().split("Examples\n")[1].split("\n\n")[0].splitlines()) == 3

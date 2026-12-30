@@ -2,7 +2,7 @@
 
 New to Hot/Splice™ or to the terminal? [Make your first fix](FIRST-FIX.md) instead. It comes with practice files. This page is the short version for people who already work in a terminal.
 
-[Download Hot/Splice](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.10.0) or [build it from source](INSTALL.md), then run this in a terminal. You can also [make sample files](#try-it-without-your-own-footage) to try a repair.
+[Download Hot/Splice](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.10.1) or [build it from source](INSTALL.md), then run this in a terminal. You can also [make sample files](#try-it-without-your-own-footage) to try a repair.
 
 ```sh
 hotsplice

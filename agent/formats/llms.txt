@@ -4,5 +4,5 @@
 
 ## Agent workflow
 
-- [Setup and command examples](../../docs/AGENT-SETUP.md): Install a client and run a first approved fix.
+- [Setup and command examples](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/AGENT-SETUP.md): Install a client and run a first approved fix.
 - [Agent instructions](../skills/hotsplice.md): Timecode, donor checks, multi-fix plans, local approval, and verification.

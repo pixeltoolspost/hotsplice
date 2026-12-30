@@ -2,6 +2,8 @@
 
 Run from a clean Git checkout. The four arguments are target, version (or the literal `preview`), pinned source archive directory, and output directory. See the [source build guide](../docs/INSTALL.md#get-the-source-and-downloads) for the dependency archives. The package builder snapshots the committed source and builds that snapshot with fresh pinned dependencies. It emits the artifact and a SHA-256 sidecar. `preview` uses the reserved internal numeric metadata `0.0.0` when required by the platform.
 
+The builder uses Python 3 to check the staged guides before compiling. Link to another file in the payload or use its full public URL.
+
 Use a macOS SDK and CMake for the Mac build. The disk image contains arm64 and x86-64 slices and sets a macOS 13 deployment target. Set `HOT_SPLICE_MAC_APP_IDENTITY` to your Developer ID Application identity and `HOT_SPLICE_NOTARY_PROFILE` to your keychain notary profile. The build signs the app and disk image, submits the image, and validates its stapled ticket. Omit both for an unsigned developer image.
 
 The ARM64 Linux archive builds on a native ARM64 Linux guest. The Linux builder needs CMake, C++20, make and normal archive tools. Build against the oldest glibc and libstdc++ baseline you mean to support. The desktop archive links to the host GNU runtime and statically links the packaged FFmpeg and json-c. The Windows cross-build also needs MinGW-w64 and NSIS on the Debian-family build host. The MinGW runtime package metadata and copyright files are copied from that host. Review those materials and any corresponding-source requirements for the specific toolchain before distributing the EXE.

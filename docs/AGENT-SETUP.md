@@ -8,11 +8,11 @@ Hot/Splice™ includes a small MCP server, which is how AI tools connect to othe
 
 ## New to Claude? Start here
 
-Follow [Set up Hot/Splice with Claude](CLAUDE-SETUP.md). It takes you from the downloads to a first approved fix with the Claude app on a Mac or Windows computer, and it's the easiest way to connect Claude. The rest of this page is for other AI tools, and for people who are comfortable in a terminal.
+Follow [Set up Hot/Splice with Claude](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/CLAUDE-SETUP.md). It takes you from the downloads to a first approved fix with the Claude app on a Mac or Windows computer, and it's the easiest way to connect Claude. The rest of this page is for other AI tools, and for people who are comfortable in a terminal.
 
 ## What you need
 
-- Hot/Splice, [installed](INSTALL.md) outside your media folder.
+- Hot/Splice, [installed](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/INSTALL.md) outside your media folder.
 - Python 3.11 or later, also outside your media folder. Check with `python3 --version` on Mac and Linux, or `py -3 --version` on Windows. On a Mac, the Python that comes with Apple's developer tools is too old, so get a newer one from [python.org](https://www.python.org/downloads/) or Homebrew. On Windows, include the Python Launcher. There are no Python packages to install.
 - A folder on a local drive with the master and fix inside. This is the workspace. The AI tool can read media only in this folder. Links to files somewhere else are refused.
 
@@ -53,7 +53,7 @@ Setup covers one folder. Run it again for each new media folder. Claude Desktop 
 
 ### Claude Desktop extension
 
-[Set up Hot/Splice with Claude](CLAUDE-SETUP.md) covers the extension, `hotsplice.mcpb`, step by step. It needs Hot/Splice and Python 3.11 or later, but not the setup command, the PATH step or **Enable Terminal Commands**.
+[Set up Hot/Splice with Claude](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/CLAUDE-SETUP.md) covers the extension, `hotsplice.mcpb`, step by step. It needs Hot/Splice and Python 3.11 or later, but not the setup command, the PATH step or **Enable Terminal Commands**.
 
 Use the extension or the setup command, not both. If you already ran setup for Claude Desktop, run `hotsplice-agent uninstall` in that folder first.
 
@@ -98,14 +98,14 @@ Other things to ask:
 - **It expires.** A plan waits 24 hours for approval. After you approve it, you have 24 hours to apply it once. To take back an approval you haven't used, run `hotsplice-agent revoke PLAN_ID`.
 - **It never replaces a file.** The output name must be new. It must end in `.mov` for a MOV master or `.mxf` for an MXF master.
 - **Saying yes in chat does nothing.** The approval command only accepts an answer typed in a terminal. There's no MCP tool for it.
-- **AI tools can't accept a levels warning.** If a fix looks like it was exported at the wrong [picture levels](MATCH-YOUR-EXPORT.md#data-levels), planning stops with the reason. Export the fix again. If the change is intended, write that fix yourself with `hotsplice` and accept it there.
+- **AI tools can't accept a levels warning.** If a fix looks like it was exported at the wrong [picture levels](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/MATCH-YOUR-EXPORT.md#data-levels), planning stops with the reason. Export the fix again. If the change is intended, write that fix yourself with `hotsplice` and accept it there.
 - **An unmounted drive cancels it.** If you eject and remount the drive that holds the workspace, plans you haven't used are withdrawn. Make a new plan.
 
 ## Several fixes at once
 
-For 2 to 32 fixes to one MOV master, save a [fix list](FIX-LISTS.md) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. An MXF master takes one picture fix at a time, and a CineForm master takes picture fixes only.
+For 2 to 32 fixes to one MOV master, save a [fix list](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/FIX-LISTS.md) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. An MXF master takes one picture fix at a time, and a CineForm master takes picture fixes only.
 
-The AI tools don't plan a single sound fix. Use [`hotsplice -audio`](CLI.md#replace-pcm-audio) for that, or include it in a list with another fix.
+The AI tools don't plan a single sound fix. Use [`hotsplice -audio`](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/CLI.md#replace-pcm-audio) for that, or include it in a list with another fix.
 
 ## The tools your AI tool gets
 
@@ -180,9 +180,9 @@ On Windows, use the Python Launcher and double backslashes. `where.exe py` shows
 
 ## Update
 
-Install the new version of [Hot/Splice](INSTALL.md) in the same place, then run the same `hotsplice-agent setup` command in each media folder and restart the AI tool. Setup replaces its own entries and keeps the other tools you connected. Make a new plan for any fix you hadn't applied, because plans only work with the copy of Hot/Splice that made them.
+Install the new version of [Hot/Splice](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/INSTALL.md) in the same place, then run the same `hotsplice-agent setup` command in each media folder and restart the AI tool. Setup replaces its own entries and keeps the other tools you connected. Make a new plan for any fix you hadn't applied, because plans only work with the copy of Hot/Splice that made them.
 
-If you used the AI tools on Windows with 0.9.0, [do this first](../SECURITY.md#fixed-in-0100).
+If you used the AI tools on Windows with 0.9.0, [do this first](https://github.com/pixeltoolspost/hotsplice/blob/main/SECURITY.md#fixed-in-0100).
 
 ## Uninstall
 
@@ -213,13 +213,13 @@ Start with `hotsplice-agent doctor` in the media folder. It checks the command, 
 | **Choose your media folder in the Hot/Splice extension settings** | In Claude, open the extension's settings and choose a folder for **Media folder**. |
 | **Approve this plan in a separate local terminal before applying it** | Claude tried to write the movie before you approved it. Paste the approval command into your own terminal, type the confirmation, then ask again. |
 | **Hot/Splice wasn't found** | On a Mac, drag it to Applications. On Windows, choose `hotsplice.exe` in the extension settings. |
-| `hotsplice-agent` isn't found | Repeat the PATH step for your system in the [install guide](INSTALL.md). |
+| `hotsplice-agent` isn't found | Repeat the PATH step for your system in the [install guide](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/INSTALL.md). |
 | The AI tool doesn't list Hot/Splice | Open it in the folder where you ran setup, trust the folder, and restart it. For a hand-made entry, use full paths. |
 | **Run this command in a local terminal** or **Open a separate local terminal** | Setup and approval need an answer typed by you. Run the command in your own terminal window. |
 | **Use a path inside the media workspace** | Move the file into the folder. Links and `..` are refused. |
 | **Name the new movie to match the master** | End the output name in `.mov` for a MOV master or `.mxf` for an MXF master. |
 | The plan expired, was used, or the inputs changed | Ask for a new plan and approve that one. |
-| The plan stops with a picture levels warning | Export the fix again at the master's levels. See [data levels](MATCH-YOUR-EXPORT.md#data-levels). |
+| The plan stops with a picture levels warning | Export the fix again at the master's levels. See [data levels](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/MATCH-YOUR-EXPORT.md#data-levels). |
 | The destination folder is refused | On Mac and Linux, use a drive with hard links, such as APFS, Mac OS Extended or ext4. An exFAT drive can't give the finished file its name safely. |
 | The AI tool times out on a big master | Ask it to use `describe`, or raise the tool timeout in its settings. |
 | Setup says a settings file isn't valid JSON | Remove comments and trailing commas, or [add the server by hand](#set-up-a-client-by-hand). |

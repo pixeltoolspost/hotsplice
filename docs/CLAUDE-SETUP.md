@@ -31,8 +31,8 @@ Python is a free program that connects Claude to Hot/Splice. You won't have to u
 
 ### 3. Install Hot/Splice
 
-- **Mac:** download the [Mac DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-macos-universal.dmg), open it and drag **Hot/Splice** to **Applications**. Open it from Applications once. If your Mac asks, click **Open**.
-- **Windows:** download the [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-windows-x64.zip), right-click it and choose **Extract All**. Move the extracted folder somewhere it can stay, such as Documents.
+- **Mac:** download the [Mac DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice-0.10.1-macos-universal.dmg), open it and drag **Hot/Splice** to **Applications**. Open it from Applications once. If your Mac asks, click **Open**.
+- **Windows:** download the [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice-0.10.1-windows-x64.zip), right-click it and choose **Extract All**. Move the extracted folder somewhere it can stay, such as Documents.
 
 **You should see** a small Hot/Splice window with two buttons on a Mac. Close it. Claude doesn't need either button. On Windows, you should see `hotsplice.exe` in the folder, or one folder further in.
 
@@ -46,7 +46,7 @@ Download [hotsplice-practice.zip](https://github.com/pixeltoolspost/hotsplice/ra
 
 ### 5. Add Hot/Splice to Claude
 
-Download [hotsplice.mcpb](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice.mcpb) and double-click it. Click **Install**, then confirm.
+Download [hotsplice.mcpb](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice.mcpb) and double-click it. Click **Install**, then confirm.
 
 If Claude doesn't open the file, go to **Settings > Desktop app** in Claude and click **Manage** next to **Extensions**. Some versions have **Extensions** in the Settings list instead. Drag `hotsplice.mcpb` onto that page.
 

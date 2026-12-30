@@ -5,7 +5,7 @@
 
 *Spring* stills on this page by Blender Studio © Blender Foundation | [cloud.blender.org/spring](https://cloud.blender.org/spring) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). PixelTools cropped, resized and composited the stills to illustrate frame replacement.
 
-# Hot/Splice™ 0.10.0 by PixelTools
+# Hot/Splice™ 0.10.1 by PixelTools
 
 **For when you only need to change one d&$n thing.**
 
@@ -29,14 +29,14 @@ Post production has become hard enough. I'm Jason Bowdach, and I designed Hot/Sp
 
 | System | File | To start |
 | --- | --- | --- |
-| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-macos-universal.dmg) | Drag Hot/Splice to Applications, then open it |
-| Windows, 64-bit | [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-windows-x64.zip) | Extract the whole ZIP, then double-click `Guided.cmd` |
-| Linux, Intel or AMD | [x86_64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-linux-x86_64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
-| Linux, ARM64 | [ARM64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-linux-arm64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice-0.10.1-macos-universal.dmg) | Drag Hot/Splice to Applications, then open it |
+| Windows, 64-bit | [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice-0.10.1-windows-x64.zip) | Extract the whole ZIP, then double-click `Guided.cmd` |
+| Linux, Intel or AMD | [x86_64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice-0.10.1-linux-x86_64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+| Linux, ARM64 | [ARM64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/hotsplice-0.10.1-linux-arm64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
 
-The [install guide](docs/INSTALL.md) has every step, including how to update and uninstall. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/SHA256SUMS).
+The [install guide](docs/INSTALL.md) has every step, including how to update and uninstall. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/SHA256SUMS).
 
-**New in 0.10.0:** several fixes in one run, DNxHD and DNxHR masters, CineForm and MXF betas, and HDR10 picture fixes. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
+**New in 0.10.1:** Hot/Splice stops before writing when MXF timecode disagrees or a timecode label falls outside its track. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
 
 Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](NOTICE).
 
