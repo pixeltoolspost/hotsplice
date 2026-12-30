@@ -777,6 +777,8 @@ Codec picture_coding(const UL& coding) {
         const auto cid=1234u+ul[13];
         return {cid>=1270 ? PictureCodec::DnxHR : PictureCodec::DnxHD,cid,{},false};
     }
+    constexpr UL avid_prores{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0e,0x04,0x02,0x01,0x02,0x11};
+    supported(!prefix(ul,avid_prores,14),"Avid's own form of ProRes MXF can't be repaired. Export ProRes in MXF OP1a.");
     constexpr std::string_view types[]{"apco","apcs","apcn","apch","ap4h","ap4x"};
     supported(prefix(ul,prores,14) && ul[14]>=1 && ul[14]<=std::size(types) && !ul[15],"The picture is not DNxHD, DNxHR or ProRes.");
     return {PictureCodec::ProRes,0,types[ul[14]-1],ul[14]>=5};
@@ -813,7 +815,8 @@ void read_picture(const File& file,const Callbacks& callbacks,hotsplice_phase ph
     const bool fields=prores ? (head[20]>>2&3)!=0 : paired || mbaff;
     out.scan_label_differs=fields!=(layout==1 || layout==3);
     const auto width=prores ? number(head,16,2) : vc3::stored_width(uint32_t(number(head,0x28,4)),uint16_t(number(head,0x1a,2)));
-    const auto height=prores ? number(head,18,2) : number(head,0x18,2)*(paired ? 2 : 1);
+    const auto height=prores ? number(head,18,2) :
+        vc3::unit_rows(uint32_t(number(head,0x28,4)),uint16_t(number(head,0x18,2)))*(paired ? 2u : 1u);
     const bool thin=coding.codec==PictureCodec::DnxHD && vc3::thin_raster(uint16_t(width),uint16_t(height));
     supported(prores || thin || vc3::supported_raster(coding.codec,uint16_t(width),uint16_t(height)),
               "Unsupported MXF DNx raster, "+std::to_string(width)+" x "+std::to_string(height)+".");
@@ -1465,6 +1468,36 @@ SoundAtom read_sound_atom(const File& file,const Callbacks& callbacks) {
     return result;
 }
 
+namespace {
+// Why no picture in the header metadata has a supported codec. Empty when one has, or when that can't be told.
+// It reads as little as possible, because it explains files whose structure was already refused.
+std::string unsupported_codec(const File& file) {
+    constexpr UL local_set{0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0,0x0d,0x01,0x01,0x01,0x01,0x01};
+    std::string reason;
+    try {
+        auto klv=read_klv(file,header_offset(file).value());
+        const auto end=std::min<uint64_t>(file.size(),klv.end()+max_metadata);
+        for (size_t count=0;klv.end()<end && count<max_sets;++count) {
+            klv=read_klv(file,klv.end());
+            if (partition_key(klv.key) || essence(klv.key)) break;
+            const auto kind=klv.key[14];
+            if (!prefix(unversioned(klv.key),local_set,14) || (kind!=0x27 && kind!=0x28 && kind!=0x29 && kind!=0x51)) continue;
+            require(klv.value.size<=max_metadata,"MXF descriptor is too large.");
+            const auto bytes=file.read(klv.value.offset,size_t(klv.value.size));
+            const auto fields=local_fields(bytes);
+            if (!fields.contains(0x3201)) continue;
+            try {
+                picture_coding(label(field(fields,0x3201,16)));
+                return {};
+            } catch (const Unsupported& error) { reason=error.what(); }
+        }
+    } catch (const std::system_error&) {
+        throw;
+    } catch (const std::exception&) {}
+    return reason;
+}
+}
+
 std::shared_ptr<Document> read_document(const File& file,const Callbacks& callbacks,hotsplice_phase phase) {
     if (phase==HOTSPLICE_VERIFYING) return std::make_shared<Document>(load(file,callbacks,phase,false));
     try {
@@ -1476,6 +1509,7 @@ std::shared_ptr<Document> read_document(const File& file,const Callbacks& callba
     } catch (const Unsupported& error) {
         throw Unsupported(std::string("This MXF is not supported. ")+error.what());
     } catch (const std::runtime_error& error) {
+        if (const auto reason=unsupported_codec(file); !reason.empty()) throw Unsupported("This MXF is not supported. "+reason);
         throw std::runtime_error(std::string("This MXF is damaged, unfinished or inconsistent. Export it again. Detail: ")+error.what());
     }
 }

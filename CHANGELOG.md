@@ -8,6 +8,8 @@
 - Older QuickTime layouts from Resolve and Adobe apps are now read.
 - Fixed OP-Atom MXF files from Avid Media Composer being refused as damaged when Avid pads the end of the picture data.
 - Fixed narrow DNxHD in MXF, such as 960 × 720, being refused when Adobe Media Encoder labels it with its display width.
+- Fixed interlaced DNxHD in MXF being refused when each field is labeled with the height of the whole frame.
+- MXF files in a codec Hot/Splice doesn't support, such as XDCAM, now say so instead of saying the file is damaged.
 
 ## v0.10.1 — MXF timecode checks (2026-12-29)
 

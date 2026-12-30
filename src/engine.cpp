@@ -2237,16 +2237,28 @@ Report inspect(const std::string& path,bool include_identity,const Callbacks& ca
     File file(p);
     if (mxf::detects(file)) {
         std::optional<Movie> movie;
+        std::string unsupported;
 #ifdef HOTSPLICE_MXF_WRITE
         try {
             movie.emplace(file,callbacks,MovieUse::Inspect);
-        } catch (const mxf::Unsupported&) {} // the inventory below reports why
+        } catch (const mxf::Unsupported& error) { unsupported=error.what(); }
 #endif
         if (movie) {
             if (callbacks.editor && callbacks.editor->expects_picture()) expect_picture(*movie,*callbacks.editor);
             return inspect_movie(p,*movie,include_identity,callbacks);
         }
-        const auto media=mxf::read(file,callbacks);
+        const auto media=[&] {
+            try {
+                return mxf::read(file,callbacks);
+            } catch (const Failure&) {
+                throw;
+            } catch (const std::system_error&) {
+                throw;
+            } catch (const std::runtime_error&) { // a codec that isn't supported says more than its layout
+                if (unsupported.empty()) throw;
+                throw mxf::Unsupported(unsupported);
+            }
+        }();
         auto result=object();
         std::ostringstream summary;
         describe_mxf(result,summary,media,false);

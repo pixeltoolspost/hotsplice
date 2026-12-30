@@ -814,8 +814,71 @@ def display_width_labels():
             print("PASS refused", name, cid, refused("MXF", "plan", wrong, fix, 3, 4, 0), flush=True)
 
 
+def field_rows(source, target, rows, chosen=lambda unit, field: True, places=(0x18, 0x1D)):
+    """Write another number of rows into the headers of the chosen interlaced DNxHD fields."""
+    data = bytearray(source.read_bytes())
+    essence = [item for item in klvs(bytes(data)) if item.key[12] == 0x15]
+    for unit, item in enumerate(essence):
+        for field in (0, 1):
+            at = item.value + field * (item.end - item.value) // 2
+            assert data[at:at + 4] == bytes.fromhex("00000280") and data[at + 5] == 2 + field
+            for place in places if chosen(unit, field) else ():
+                assert struct.unpack_from(">H", data, at + place)[0] == 540
+                struct.pack_into(">H", data, at + place, rows)
+    assert essence
+    target.write_bytes(data)
+    return target
+
+
+def frame_height_labels():
+    """An Avid MXF writer from the BBC labels each field of a 1080i picture 1080 rows high. The compression ID says it has 540."""
+    for cid, rate in (("1242", "25"), ("1241", "30000/1001"), ("1244", "25")):
+        plain, plain_fix = bmx("r-rows", "dnxhd", cid, rate, (1,))
+        master, fix = (field_rows(path, WORK / f"r-1080-{path.name}", 1080) for path in (plain, plain_fix))
+        assert packets(master) != packets(plain)
+        repair(f"r-rows-{cid}", master, fix)
+        print("PASS refused a fix with the other label", cid, refused("", "plan", master, plain_fix, 3, 4, 0), flush=True)
+        for name, change in (("another height", (1088,)), ("one field", (1080, lambda unit, field: field)),
+                             ("one picture", (1080, lambda unit, field: unit == 5)), ("one of two places", (1080, lambda *_: True, (0x18,)))):
+            wrong = field_rows(plain, WORK / "r-wrong.mxf", *change)
+            print("PASS refused", name, cid, refused("MXF", "plan", wrong, plain_fix, 3, 4, 0), flush=True)
+    plain, plain_fix = bmx("r-whole", "dnxhd", "1237", "25", (1,))
+    data = bytearray(plain.read_bytes())
+    for item in [item for item in klvs(bytes(data)) if item.key[12] == 0x15]:
+        struct.pack_into(">H", data, item.value + 0x18, 540)
+    wrong = WORK / "r-wrong.mxf"
+    wrong.write_bytes(data)
+    print("PASS refused half the rows in a progressive picture", refused("MXF", "plan", wrong, plain_fix, 3, 4, 0), flush=True)
+
+
+def codec_messages():
+    """A codec Hot/Splice doesn't support is named as the reason, even in a file whose structure also breaks a rule."""
+    good, fix = bmx("r-codec", "dnxhd", "1237", "25", (1,))
+    original = good.read_bytes()
+    at = original.index(bytes.fromhex("0401020271")) - 8
+    dnx, path = original[at:at + 16], WORK / "r-codec.mxf"
+    pack = next(iter(klvs(original)))
+    unaligned = lambda data: data[:pack.value + 4] + bytes(4) + data[pack.value + 8:]
+    damaged, other = "damaged, unfinished or inconsistent. Export it again.", "This MXF is not supported. The picture is not DNxHD, DNxHR or ProRes."
+    for name, coding, change, why in (
+            ("MPEG-2", "060e2b34040101030401020201040300", bytes, other),
+            ("MPEG-2 without alignment", "060e2b34040101030401020201040300", unaligned, other),
+            ("MPEG-4 without alignment", "060e2b34040101030401020201200000", unaligned, other),
+            ("Avid's ProRes label without alignment", "060e2b34040101010e04020102110400", unaligned, "This MXF is not supported. Avid's own form of ProRes MXF"),
+            ("Avid's ProRes label", "060e2b34040101010e04020102110400", bytes, "This MXF is not supported. Avid's own form of ProRes MXF"),
+            ("DNxHD without alignment", dnx.hex(), unaligned, damaged)):
+        path.write_bytes(change(original.replace(dnx, bytes.fromhex(coding))))
+        # Inspect still lists the parts of a sound file in another codec.
+        for command in (("plan", path, fix, 3, 4, 0), *([("inspect", path)] if change is unaligned else [])):
+            text = refused(why, *command)
+            assert why == damaged or "damaged" not in text, text
+            print("PASS refused", command[0], name, text, flush=True)
+
+
 def refusals():
     display_width_labels()
+    frame_height_labels()
+    codec_messages()
     output = WORK / "refused.mxf"
     master, fix = bmx("r-base", "prores", "hq", "25", (1, 1), ("--kag-size-512",))
     hd, hd_fix = bmx("r-hd", "dnxhd", "1238", "25", (1, 1))
