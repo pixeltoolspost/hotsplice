@@ -137,20 +137,20 @@ Picture fixes work on CineForm MOVs from editing apps and from FFmpeg.
 Export the fix from the same app as the master, with the same settings. Resolve can store display curves
 inside each CineForm picture. If those differ between the two files, Hot/Splice refuses the fix.
 
-These writers were tested with real files. In the Adobe tests the fix came from another part of the same file,
+These writers were tested with real files. Two older Adobe files were repaired using another part of each file,
 so a master and a fix exported separately from an Adobe app haven't been tested:
 
 | Writer | Tested |
 | --- | --- |
 | DaVinci Resolve 21.2.2 | HD, 1998 × 1080, UHD and DCI 4K timelines, 10-bit YUV and 16-bit RGB, 23.976, 25 and 29.97 fps. HD at all five quality settings. RGB with alpha in HD and UHD |
 | DaVinci Resolve in 2015 | HD exports, 10-bit YUV and 16-bit RGB, 23.976 and 24 fps |
-| Adobe After Effects and Media Encoder | HD RGBA exports from 2015 to 2018, 23.976 and 25 fps |
+| Older Adobe apps | HD RGBA files, including ones labeled 2015 and CC 2017, 23.976 and 25 fps |
 | GoPro CineForm codec for QuickTime | HD 10-bit files, 23.976 and 29.97 drop-frame |
 | CineForm HD (2013 QuickTime files) | HD 10-bit files, 23.976 fps |
 | FFmpeg 9.0.2 | SD to 8K, 13 quality settings, 23.976 to 120 fps |
 
 GoPro's open-source encoder, which these apps are built on, was also tested at six quality settings and other
-frame sizes. Resolve stores 1998 × 1080 pictures 2000 pixels wide and shows them as 1998. CineForm from a current version of Premiere Pro hasn't been tested yet.
+frame sizes. In the 10-bit YUV test, Resolve stored its 1998 × 1080 picture 2000 pixels wide and showed it as 1998. CineForm from a current version of Premiere Pro hasn't been tested yet.
 
 Interlaced, 3D and protected CineForm, and CineForm in AVI or MXF, are refused. So are sound fixes in a CineForm
 master. See [verification](VERIFICATION.md#cineform-mov) for details.
