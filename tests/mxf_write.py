@@ -758,6 +758,35 @@ def clock_table(rate, start, label):
     for bits, why in ((0x80, UNREADABLE), (0x01, UNREADABLE), (0x40, matched), (0x08, matched), (0x04, matched), (0x02, matched)):
         layout(f"pack bit {bits:#04x}", why, pack_as(bits=bits))
 
+    # The rate the pack states (ST 326). It decides which bit of a stamp marks the second frame of a pair.
+    codes = {"24000/1001": 3, "24": 2, "25": 4, "30000/1001": 7, "30": 6, "48": 8, "50": 10, "60000/1001": 13, "60": 12, "100": 22, "120": 24}
+    assert all(original[k.value + 1] == codes[rate] for k in packs), "FFmpeg and this table disagree"
+
+    def rated(code, frames=range(4), stamped=True, marks=None):
+        def before(n, pack, umid):
+            if n in frames:
+                pack[1] = code
+                if marks is not None and n in (1, 2):  # the marks a reader at the stated rate would take the other way
+                    pack[41 + marks] |= 0x80
+            if not stamped:
+                pack[0] &= ~0x10
+                pack[40:57] = bytes(17)
+            return system("04010100", bytes(pack)), system(SET, umid, "0243")
+        return before
+    for code in sorted({*codes.values(), 1, 0x3F, codes[rate] | 0x40, codes[rate] | 0x80} - {codes[rate]}):
+        layout(f"pack rate {code:#04x}", AMBIGUOUS, rated(code))
+    another = codes["60" if base != 60 else "50"]
+    for frames, place in (((0,), "first"), ((3,), "last")):
+        layout(f"another rate in the {place} pack", AMBIGUOUS, rated(another, frames))
+        layout(f"no rate in the {place} pack", matched if base <= 30 else AMBIGUOUS, rated(0, frames))
+    layout("no rate", matched if base <= 30 else AMBIGUOUS, rated(0))
+    layout("no rate and no stamps", None, rated(0, stamped=False))
+    layout("another rate and no stamps", AMBIGUOUS, rated(another, stamped=False))
+    if base in (50, 60):
+        layout("marks that name other frames at the pack's rate", AMBIGUOUS, rated(another, marks=1 if base == 50 else 3))
+        layout("marks that would name other frames without a rate", AMBIGUOUS, rated(0, marks=1 if base == 50 else 3))
+        layout("the same marks at the right rate", matched, rated(codes[rate], marks=1 if base == 50 else 3))
+
     # The package metadata set.
     def with_set(make):
         return lambda n, pack, umid: (system("04010100", bytes(pack)), *make(umid))

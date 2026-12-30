@@ -988,13 +988,20 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
 //
 // 1. The programme, or for one without a clock the tape it was cut from, has exactly one timecode
 //    track: unbroken, at the picture's rate, with a frame base, drop-frame flag and start that are
-//    valid for that rate.
+//    valid for that rate. Its length limits the frames it can name (clock_covers in engine.cpp).
 // 2. A content package has no system items, or it opens with one CP system metadata pack (ST 385)
 //    and may follow that with one package metadata set. Nothing else in it can hide a clock.
-// 3. Every pack and set has the one length its layout allows and holds exactly what it advertises.
-//    The same stamps are present in every package.
-// 4. Every stamp is an ST 12-1 timecode at a rate where that names one frame, and it names the
+// 3. Every pack and set has the one length its layout allows. A stamp is there exactly when the
+//    pack's bit for it is set, in every package or in none. No error correction or control item is
+//    advertised, and the set holds the number of items its key counts. The pack's other bits
+//    (label, picture, sound, data) describe no clock and aren't checked.
+// 4. Every pack states the programme's rate. Zero, no rate stated, is enough where nothing depends
+//    on it: without a stamp, or up to 30 fps, where the digits alone name a frame. Above that the
+//    rate decides which bit marks the second frame of a pair.
+// 5. Every stamp is an ST 12-1 timecode at a rate where that names one frame, and it names the
 //    frame the programme gives that picture.
+//
+// Other timecode, such as in ancillary data or the file package's own track, isn't compared.
 constexpr auto clock_ambiguous="The MXF timecode is ambiguous. Use a zero-based frame.";
 constexpr auto clock_disagrees="The MXF holds two timecodes and they disagree. Use a zero-based frame.";
 constexpr auto clock_unreadable="Hot/Splice can't read part of the MXF that may hold a second timecode. Use a zero-based frame.";
@@ -1057,11 +1064,22 @@ bool names_frame(uint32_t stamp,const Track& clock,uint64_t frame) {
     return !((stamp^expected)&(0x3f7f7f3f | 0x40000000 | field_mark));
 }
 
+// The code a system pack states its package rate with (ST 326), or zero for a rate that has none.
+uint8_t package_rate(Rate rate) {
+    constexpr std::array<uint32_t,12> rates{24,25,30,48,50,60,72,75,90,96,100,120};
+    for (size_t i=0;i<rates.size();++i) {
+        const auto code=uint8_t(2*(i+1));
+        if (same_rate(rate,{rates[i],1})) return code;
+        if (same_rate(rate,{rates[i]*1000,1001})) return code+1;
+    }
+    return 0;
+}
+
 constexpr UL system_pack{0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x01,0};
 constexpr UL package_set{0x06,0x0e,0x2b,0x34,0x02,0x43,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x02}; // then an item count
 constexpr size_t system_pack_bytes=57,umid_item_bytes=35;
 
-// Points 2 to 4. The two require calls are damage to the package itself and refuse the file.
+// Points 2 to 5. The two require calls are damage to the package itself and refuse the file.
 const char* check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,const Document& out) {
     const auto count=std::ranges::count_if(out.elements,system_item);
     if (!count) return nullptr;
@@ -1074,7 +1092,8 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
     const bool has_set=prefix(unversioned(out.elements[1]),package_set,15);
     // Each package is one frame here: a clip-wrapped picture with any other item was refused earlier.
     bool readable=has_pack && count==1+has_set;
-    bool agrees=true;
+    bool agrees=true,rate_known=true;
+    const auto programme_rate=package_rate({clock.scale,clock.delta});
     // The creation and user date and time stamps, each advertised by a bit in the first byte.
     struct Stamp { size_t at; uint8_t bit; uint64_t seen{}; } stamps[]{{23,0x20},{40,0x10}};
     uint32_t first_count=0;
@@ -1087,6 +1106,8 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
             const auto continuity=uint32_t(number(item,5,2));
             if (!i) first_count=continuity;
             require(continuity==((first_count+i)&0xffff),"MXF system item continuity count disagrees.");
+            const bool stamped=item[0]&(stamps[0].bit|stamps[1].bit);
+            if (item[1] ? item[1]!=programme_rate : stamped && base>30) rate_known=false;
             // Error correction and control items are advertised here and never read.
             if (item[0]&0x81) readable=false;
             for (auto& stamp:stamps) {
@@ -1111,6 +1132,7 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
             } else readable&=!package.value.size && !items;
         }
     }
+    if (!rate_known) return clock_ambiguous;
     if (!agrees) return clock_disagrees;
     for (const auto& stamp:stamps) readable&=!stamp.seen || stamp.seen==out.packages.size();
     if (!readable) return clock_unreadable;
