@@ -6,7 +6,7 @@ Hot/Splice™ sometimes calls your fix the **donor** or the **patch**. Some mess
 
 [The fix doesn't match](#the-fix-doesnt-match) · [Levels](#the-levels-look-wrong) · [Position and timecode](#position-and-timecode) · [Sound](#sound) · [Files it can't open or read](#files-it-cant-open-or-read) · [Saving the new movie](#saving-the-new-movie) · [Plans](#plans) · [After a write](#after-a-write)
 
-Other pages cover [install problems](INSTALL.md#if-something-goes-wrong), [fix lists](FIX-LISTS.md#if-the-list-is-refused), [MXF](MXF.md#what-is-refused), and [Claude and other AI tools](AGENT-SETUP.md#if-something-goes-wrong).
+Other pages cover [install problems](INSTALL.md#if-something-goes-wrong), [fix lists](FIX-LISTS.md#if-the-list-is-refused), [MXF](MXF.md#what-is-refused), and [Claude](CLAUDE-SETUP.md#if-something-goes-wrong) and [other AI tools](AGENT-SETUP.md#if-something-goes-wrong).
 
 ## The fix doesn't match
 

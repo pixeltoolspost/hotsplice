@@ -4,6 +4,10 @@ Start at the top if you're new. If a delivery is due at six, skip to the row tha
 
 ## Start here
 
+**Want to ask for fixes in plain words?** [Set up Hot/Splice with Claude](CLAUDE-SETUP.md). It covers everything from the downloads to your first fix.
+
+To use Hot/Splice yourself:
+
 1. [Install Hot/Splice](INSTALL.md) on Mac, Windows or Linux. It covers checking the download, updating and uninstalling.
 2. [Make your first fix](FIRST-FIX.md) with practice files. No footage or terminal experience needed.
 3. [Export a fix that matches your master](MATCH-YOUR-EXPORT.md) from DaVinci Resolve, Premiere Pro, Media Composer or Final Cut Pro.
@@ -19,18 +23,18 @@ Start at the top if you're new. If a delivery is due at six, skip to the row tha
 | Use an export with handles, or keep a plan to verify later | [User guide](USER-GUIDE.md) |
 | See more kinds of fix | [Examples](EXAMPLES.md) |
 
-## Use Claude
+## Use Claude or another AI tool
 
-- [New to Claude? Start here](AGENT-SETUP.md#new-to-claude-start-here)
-- [Install the Claude Desktop extension](AGENT-SETUP.md#claude-desktop-extension), `hotsplice.mcpb`
-- [Things to ask Claude](AGENT-SETUP.md#things-to-ask-claude)
-- [Codex, Cursor and other AI tools](AGENT-SETUP.md#set-it-up)
+- [Set up Hot/Splice with Claude](CLAUDE-SETUP.md) on a Mac or Windows computer
+- [Things to ask Claude](CLAUDE-SETUP.md#things-to-ask-claude)
+- [Claude Code, Codex, Cursor and other AI tools](AGENT-SETUP.md#set-it-up)
 
 ## Something went wrong
 
 - [Troubleshooting](TROUBLESHOOTING.md), sorted by the message you see
 - [Install problems](INSTALL.md#if-something-goes-wrong)
-- [Claude and other AI tool problems](AGENT-SETUP.md#if-something-goes-wrong)
+- [Claude problems](CLAUDE-SETUP.md#if-something-goes-wrong)
+- [Other AI tool problems](AGENT-SETUP.md#if-something-goes-wrong)
 - [Report a bug](https://github.com/pixeltoolspost/hotsplice/issues/new/choose)
 
 ## Look something up

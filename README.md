@@ -17,7 +17,9 @@ It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm (beta, pi
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 ![For macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-lightgrey)
 
-[Download](#download) · [All guides](docs/README.md) · [Your first fix](#your-first-fix) · [Common tasks](#common-tasks) · [Supported files](#supported-files) · [Questions](#questions) · [Command line](#command-line) · [AI agents and MCP](#ai-agents-and-mcp) · [Report a bug](#support)
+[Download](#download) · [Set up with Claude](docs/CLAUDE-SETUP.md) · [All guides](docs/README.md) · [Your first fix](#your-first-fix) · [Common tasks](#common-tasks) · [Supported files](#supported-files) · [Questions](#questions) · [Command line](#command-line) · [AI agents and MCP](#ai-agents-and-mcp) · [Report a bug](#support)
+
+**New to AI tools?** [Set up Hot/Splice with Claude](docs/CLAUDE-SETUP.md), one step at a time. Then you can ask for a fix in plain words.
 
 ## Why I made it
 
@@ -164,7 +166,7 @@ Most DaVinci Resolve exports work. We tested every DNxHR type and most DNxHD typ
 Room for a complete new copy of the movie. On a Mac, save to an APFS drive. An exFAT drive won't work as the destination.
 
 **Do I have to use Terminal?**<br>
-Yes. Guided mode asks one question at a time, and you can drag your files in.
+Yes, but not much. Guided mode asks one question at a time, and you can drag your files in. With [Claude](docs/CLAUDE-SETUP.md), you use it to approve each fix.
 
 **Hot/Splice refused my fix, or says its levels look wrong.**<br>
 The message shows what doesn't match and what to change in your export. If the levels are wrong, the fix was probably exported at different data levels from the master, such as full instead of video. [Match your export](docs/MATCH-YOUR-EXPORT.md) has the settings, and there's a page on [what to do if it refuses the fix](docs/COMMON-TASKS.md#if-it-refuses-the-fix).
@@ -193,7 +195,7 @@ To try it without your own footage, use the [practice files](docs/FIRST-FIX.md).
 
 ## AI agents and MCP
 
-**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup --clients desktop`. For Claude Code, use `claude` in place of `desktop`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0 or later. New to Claude? [Follow the step-by-step guide](docs/AGENT-SETUP.md#new-to-claude-start-here).
+**Using Claude on a Mac or Windows computer?** [Set up Hot/Splice with Claude](docs/CLAUDE-SETUP.md) has every step, from the downloads to your first approved fix. For Claude Code, Codex, Cursor and other tools, use the [AI tool guide](docs/AGENT-SETUP.md#set-it-up).
 
 An agent can prepare a fix, but you approve it yourself in your own terminal. Through MCP it can prepare one picture fix, or a list of 2 to 32 picture and PCM fixes. Picture fixes work on MOV and MXF masters. Lists are for MOV masters. For a single sound fix, use the command line yourself.
 
@@ -246,7 +248,7 @@ You don't have to write code to help. Tell us about a master Hot/Splice refused,
 
 - **Start:** [Install](docs/INSTALL.md) · [First fix](docs/FIRST-FIX.md) · [Common tasks](docs/COMMON-TASKS.md) · [Fix lists](docs/FIX-LISTS.md) · [User guide](docs/USER-GUIDE.md) · [Examples](docs/EXAMPLES.md) · [Overview](docs/OVERVIEW.md) · [Quick start](docs/QUICK-START.md)
 - **Files:** [Formats](docs/FORMATS.md) · [Match your export](docs/MATCH-YOUR-EXPORT.md) · [MXF](docs/MXF.md) · [HDR10](docs/HDR10.md) · [Limits](docs/LIMITS.md) · [Verification](docs/VERIFICATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- **Commands and agents:** [CLI](docs/CLI.md) · [Shorthand](docs/SHORTHAND.md) · [Agent setup](docs/AGENT-SETUP.md) · [Library](docs/LIBRARY.md)
+- **Commands and agents:** [Set up with Claude](docs/CLAUDE-SETUP.md) · [CLI](docs/CLI.md) · [Shorthand](docs/SHORTHAND.md) · [Agent setup](docs/AGENT-SETUP.md) · [Library](docs/LIBRARY.md)
 - **Project:** [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 The code is licensed under [GPL-3.0-only](LICENSE). See the [project notice](NOTICE) and [dependency licenses](THIRD_PARTY_LICENSES.md). The PixelTools names and logos and the artwork in `docs/art` are outside the GPL grant. The incorporated *Spring* stills retain their CC BY 4.0 license. See [artwork credits](docs/art/SOURCES.md).

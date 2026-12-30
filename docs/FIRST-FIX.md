@@ -166,7 +166,7 @@ Open `all-fixed.mov`. The title, the shot and the sound are fixed. [Fix lists](F
 
 - [Export a matching fix](MATCH-YOUR-EXPORT.md) from DaVinci Resolve, Premiere Pro, Media Composer or Final Cut Pro.
 - Find your job in [common tasks](COMMON-TASKS.md).
-- Have Claude [prepare the fix for you](AGENT-SETUP.md#new-to-claude-start-here). The practice files work for that too.
+- Have Claude [prepare the fix for you](CLAUDE-SETUP.md). The practice files work for that too.
 - If something stops you, look up the message in [troubleshooting](TROUBLESHOOTING.md).
 
 The practice files are drawn by [a small script](samples/make-samples.py), so there's no client footage in them.

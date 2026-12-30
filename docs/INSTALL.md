@@ -1,6 +1,8 @@
 # Install Hot/Splice
 
-Start with [Mac](#mac), [Windows](#windows) or [Linux](#linux). Each section takes you from the download to a working `hotsplice` command. When that works, [make your first fix](FIRST-FIX.md) with practice files, or connect it to [Claude, Codex or another AI tool](AGENT-SETUP.md).
+**Want to use it with Claude?** Follow [Set up Hot/Splice with Claude](CLAUDE-SETUP.md) instead. It includes the install, and you can skip the terminal steps on this page.
+
+Start with [Mac](#mac), [Windows](#windows) or [Linux](#linux). Each section takes you from the download to a working `hotsplice` command. When that works, [make your first fix](FIRST-FIX.md) with practice files, or connect it to [Codex or another AI tool](AGENT-SETUP.md).
 
 Some steps ask you to type a command in a terminal. Copy each one exactly and press Return.
 

@@ -8,42 +8,7 @@ Hot/Splice™ includes a small MCP server, which is how AI tools connect to othe
 
 ## New to Claude? Start here
 
-**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup --clients desktop`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0 or later.
-
-A terminal is a window where you type commands. You only need it twice: once to connect Claude, and once to approve each fix.
-
-1. **Get Claude.** Install the [Claude desktop app](https://claude.com/download) on a Mac or Windows computer and sign in.
-2. **Get Hot/Splice.** Follow [Install Hot/Splice](INSTALL.md). On a Mac, also click **Enable Terminal Commands** in the app. You also need Python 3.11 or later from [python.org](https://www.python.org/downloads/). Open a new terminal window after you install them.
-3. **Make a new folder** with only a copy of your master and your exported fix. Don't use your home folder. To try it without your own footage, use the [practice files](FIRST-FIX.md#1-get-the-practice-files). Ask Claude to replace frames 96 to 119 of master.mov with title.mov.
-4. **Open a terminal in that folder.** On a Mac, open Terminal, type `cd ` with a space after it, drag the folder into the window and press Return. On Windows, open the folder in File Explorer, click the address bar, type `powershell` and press Enter.
-5. **Connect Claude.** Type `hotsplice-agent setup --clients desktop` and press Return. It shows the settings it will add to Claude. Type the confirmation on the last line, such as `INSTALL 21AFA7`, and press Return.
-6. **Quit Claude completely and open it again.** On a Mac, press Command-Q. On Windows, right-click Claude's icon near the clock and choose **Quit**. Closing the window isn't enough. Then ask in plain words, for example: "Use Hot/Splice to check fix.mov against master.mov. If they match, replace frames 72 to 95 and save it as corrected.mov."
-7. **Approve it.** Claude gives you a long command. Paste all of it into the terminal and press Return. Check the files and frames, then type the confirmation on the last line. Go back to Claude and say "Approved. Apply it."
-8. **Watch both joins** in corrected.mov before you deliver it. Your original is not changed.
-
-If something doesn't work, run `hotsplice-agent doctor` in the folder and tell Claude what it says.
-
-## Things to ask Claude
-
-Copy one of these and change the file names and timecodes.
-
-**Before you export a fix**
-
-> Look at master.mov and tell me exactly how to export my fix so it matches.
-
-**One bad shot or title**
-
-> Check fix.mov against master.mov. If they match, replace the frames starting at 01:00:12:00 and save it as master_v2.mov.
-
-**A list of client notes**
-
-> Here are my notes with timecodes, and a fix file for each. Plan them all into one new master.
-
-**Before you send it**
-
-> Verify master_v2.mov, tell me what changed, and list the joins I should watch.
-
-A list of fixes works on MOV masters, with up to 32. MXF takes one fix at a time.
+Follow [Set up Hot/Splice with Claude](CLAUDE-SETUP.md). It takes you from the downloads to a first approved fix with the Claude app on a Mac or Windows computer, and it's the easiest way to connect Claude. The rest of this page is for other AI tools, and for people who are comfortable in a terminal.
 
 ## What you need
 
@@ -81,22 +46,16 @@ A list of fixes works on MOV masters, with up to 32. MXF takes one fix at a time
    | --- | --- |
    | Claude Code | Type `/mcp`. You should see `hotsplice` connected. |
    | Codex | Type `/mcp`, or run `codex mcp list` in the folder. |
-   | Claude Desktop | Open the tools menu in a new chat and look for `hotsplice`. |
+   | Claude Desktop | Click **+** by the message box, open **Connectors** (or **Plugins**) and look for `hotsplice`. |
    | Any of them | Run `hotsplice-agent doctor` in the folder. |
 
 Setup covers one folder. Run it again for each new media folder. Claude Desktop uses one folder at a time, so run `hotsplice-agent uninstall` in the old folder before you set up another.
 
 ### Claude Desktop extension
 
-The extension connects Claude Desktop without the setup command. You still approve each fix in a terminal. Use the extension or the setup command, not both. If you already ran setup for Claude Desktop, run `hotsplice-agent uninstall` in that folder first.
+[Set up Hot/Splice with Claude](CLAUDE-SETUP.md) covers the extension, `hotsplice.mcpb`, step by step. It needs Hot/Splice and Python 3.11 or later, but not the setup command, the PATH step or **Enable Terminal Commands**.
 
-1. Install [Hot/Splice](INSTALL.md) and [Python 3.11 or later](https://www.python.org/downloads/). On a Mac, drag Hot/Splice to **Applications**.
-2. Make a new folder with only your master and your fix.
-3. Download [`hotsplice.mcpb`](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice.mcpb) from the release page and double-click it. If Claude doesn't open it, go to **Settings > Extensions > Advanced settings > Install Extension** in Claude and choose the file.
-4. For **Media folder**, choose the folder you made. On Windows, also choose `hotsplice.exe` in your Hot/Splice folder. On a Mac, leave that setting empty.
-5. Turn the extension on, start a new chat and ask for your fix.
-
-To use another folder, change **Media folder** in the extension's settings.
+Use the extension or the setup command, not both. If you already ran setup for Claude Desktop, run `hotsplice-agent uninstall` in that folder first.
 
 ## First approved fix
 
