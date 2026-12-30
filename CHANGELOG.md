@@ -3,11 +3,14 @@
 ## v0.10.1 — MXF timecode checks (2026-12-29)
 
 - Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecode track disagrees with the timecode stamps stored beside its pictures.
-- Hot/Splice now uses an MXF's timecode only if every stamp beside the pictures matches the timecode track. If any stamp disagrees, or Hot/Splice can't read all the data that may hold one, you can't use timecode to place a fix, find a frame or choose where a fix starts. An MXF with no stamps still uses its timecode track.
+- Hot/Splice now uses an MXF's timecode only if every stamp beside the pictures matches the timecode track. If a stamp disagrees, the data around the stamps gives another frame rate, or Hot/Splice can't read all the data that may hold a stamp, you can't use timecode to place a fix, find a frame or choose where a fix starts.
+- Above 30 fps, that data must say which frame rate the stamps were written for. If it doesn't, timecode is refused.
+- An MXF with no stamps can still use its timecode track, if the track fits the frame rate and covers the frame, and Hot/Splice can read the data where stamps would be.
 - Above 60 fps, timecode is refused in any MXF that has stamps, because Hot/Splice can't check them.
 - These refusals can include files whose timecode is right. `describe` and frame numbers still work in them, with a warning. A plan saved for one of them in 0.10.0 may be refused as out of date. Make it again.
 - MXF files up to 30 fps whose stamps disagree with the timecode track are no longer refused outright. You can fix them by frame number.
 - Hot/Splice doesn't compare other timecode an MXF may carry, such as timecode in ancillary data or a second timecode track in the file's source information.
+- The AI tools' plain-text output now shows the master's timecode warning.
 - Fixed MXF timecode being accepted after the end of the timecode track. Those labels are now refused.
 - Fixed MXF files up to 30 fps being refused over timecode flags that don't change the frame.
 - Batch lists, fix lists and saved plans that repeat a field are now refused before any fix runs. They must also be standard JSON, so single-quoted text is refused. AI requests that repeat a field are refused too.
