@@ -156,7 +156,7 @@ Json parse_list(const char* path) {
     auto bytes=patch::platform::decode_text({raw.begin(),raw.end()});
     if (bytes.empty() || bytes.size()>limit) invalid("batch list must be between 1 byte and 1 MiB");
     try {
-        if (!patch::check_json_keys(bytes,8)) invalid("batch list must be a nonempty JSON array");
+        if (!patch::check_json(bytes,8)) invalid("batch list must be a nonempty JSON array");
     } catch (const patch::JsonKeyError& error) {
         invalid(error.what());
     }

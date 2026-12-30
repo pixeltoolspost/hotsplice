@@ -946,7 +946,7 @@ void trim_plan(std::string& text) {
 
 Json parse_json(const std::string& text,json_type type) {
     require(!text.empty() && text.size()<=65536 && text.find('\0')==text.npos,"invalid JSON input size or NUL");
-    require(check_json_keys(text,16),"invalid JSON input");
+    require(check_json(text,16),"invalid JSON input");
     auto parser=std::unique_ptr<json_tokener,decltype(&json_tokener_free)>(
         json_tokener_new_ex(16),json_tokener_free);
     require(bool(parser),"JSON parser allocation failed");

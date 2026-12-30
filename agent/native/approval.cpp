@@ -26,7 +26,7 @@ constexpr std::size_t input_limit = 8 * 1024 * 1024;
 
 Json parse(std::string_view text) {
     const std::unique_ptr<json_tokener, decltype(&json_tokener_free)> parser(json_tokener_new_ex(32), json_tokener_free);
-    if (!parser || text.empty() || text.size() > input_limit || !patch::check_json_keys(text, 32)) invalid();
+    if (!parser || text.empty() || text.size() > input_limit || !patch::check_json(text, 32)) invalid();
     json_tokener_set_flags(parser.get(), JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
     Json object(json_tokener_parse_ex(parser.get(), text.data(), static_cast<int>(text.size())), json_object_put);
     if (json_tokener_get_error(parser.get()) != json_tokener_success

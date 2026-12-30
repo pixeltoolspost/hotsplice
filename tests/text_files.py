@@ -107,6 +107,40 @@ for name, key in (("literal", '"at"'), ("escaped", r'"\u0061t"')):
     assert "duplicate JSON field" in json.loads(result.stdout)["message"]
     assert not before.exists() and not after.exists()
 
+# Only standard JSON is read, so the duplicate check sees every field the parser does.
+nonstandard = {
+    "single-duplicate": ('"KEY": VALUE', "\"KEY\": VALUE, 'KEY': OTHER"),
+    "single-first": ('"KEY": VALUE', "'KEY': OTHER, \"KEY\": VALUE"),
+    "single-key": ('"KEY"', "'KEY'"), "bare-key": ('"KEY"', "KEY"), "comment": ('"KEY"', '/* note */ "KEY"'),
+    "line-comment": ('"KEY"', '// note\n"KEY"'), "trailing-field": ("}", ",}"), "trailing-item": ("]", ",]"),
+    "vertical-tab": ('"KEY"', '\v"KEY"'), "no-break-space": ('"KEY"', '\u00a0"KEY"'), "missing-comma": (", ", " "),
+    "second-list": ("]", "] []")}
+values = {"single-value": "'2'", "nan": "NaN", "infinity": "Infinity", "minus-infinity": "-Infinity", "leading-zero": "02",
+          "plus": "+2", "bare-point": "2.", "hex": "0x2", "capital": "True", "undefined": "undefined"}
+nonstandard |= {name: ("VALUE", value) for name, value in values.items()}
+target = work / "nonstandard.mov"
+job = batch.replace('"OUTPUT"', json.dumps(str(target)))
+for kind, text, key, value, other in (("batch", job, "at", '"2"', '"5"'), ("fixes", fixes, "first", "2", "4")):
+    for name, (old, new) in nonstandard.items():
+        old, new = (part.replace("KEY", key).replace("VALUE", value).replace("OTHER", other)
+                    for part in (old, new))
+        if name in values:
+            old, new = f'"{key}": {value}', f'"{key}": {new}'
+        assert text.count(old), (kind, name)
+        path = work / f"nonstandard-{kind}-{name}.json"
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+        result = subprocess.run([str(binary), "--json", *(["batch", str(path)] if kind == "batch" else
+                                 ["splice-many", str(master), str(path), str(target)])], capture_output=True, timeout=300)
+        assert result.returncode in (2, 3) and not target.exists(), (kind, name, result)
+    # Spacing and escapes that standard JSON allows, including the layout Windows PowerShell writes.
+    standard = json.dumps(json.loads(text), indent=4, ensure_ascii=False).replace("\n", "\r\n").replace(": ", ":  \t")
+    standard = standard.replace(f'"{key}"', f'"\\u{ord(key[0]):04X}{key[1:]}"').replace("/", r"\/")
+    path = work / f"standard-{kind}.json"
+    path.write_bytes(b"\xff\xfe" + (standard + "\r\n").encode("utf-16-le"))
+    call(*(("batch", path) if kind == "batch" else ("splice-many", master, path, target)))
+    assert target.exists()
+    target.unlink()
+
 if os.name == "nt":
     # The commands in the guides, typed in each shell.
     for shell, start in (("powershell", ["powershell.exe", "-NoProfile", "-Command"]), ("cmd", None)):
