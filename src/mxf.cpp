@@ -685,7 +685,7 @@ void check_frame_index(const Callbacks& callbacks,const Scan& scan,const std::ve
 }
 
 // Clip wrapping stores every picture in one KLV. Index offsets count from its value.
-void split_clip(const Scan& scan,const std::vector<Segment>& segments,Document& out) {
+void split_clip(const File& file,const Scan& scan,const std::vector<Segment>& segments,uint64_t duration,Document& out) {
     supported(out.packages.size()==1 && out.elements.size()==1,"MXF clip wrapping needs a single picture KLV.");
     const auto value=scan.klvs[out.packages.front().first].value;
     for (const auto& segment:segments)
@@ -700,7 +700,15 @@ void split_clip(const Scan& scan,const std::vector<Segment>& segments,Document& 
     std::vector<uint64_t> offsets;
     for (const auto& segment:segments)
         for (auto i=segment.start;i<segment.start+segment.duration;++i) offsets.push_back(index_entry(segment,i).offset);
-    out.trailing_entry=offsets.back()==value.size;
+    // Media Composer can fill the KLV with zeros after the last picture. Its last index entry marks where they start.
+    constexpr uint64_t max_padding=1024*1024;
+    const auto padding=value.size-std::min(offsets.back(),value.size);
+    const bool padded=offsets.size()==duration+1 && padding && padding<=max_padding && [&] {
+        const auto bytes=file.read(value.offset+offsets.back(),size_t(padding));
+        return std::all_of(bytes.begin(),bytes.end(),[](uint8_t byte) { return !byte; });
+    }();
+    if (padded) out.clip_padding=padding;
+    out.trailing_entry=offsets.back()==value.size || padded;
     if (!out.trailing_entry) offsets.push_back(value.size);
     require(offsets.front()==0,"MXF clip index does not start with the first picture.");
     for (size_t i=0;i+1<offsets.size();++i) {
@@ -1279,7 +1287,7 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
     out.clip_wrapped=out.avid_labels || label(field(descriptor->fields,0x3004,16))[14]==2;
     supported(out.clip_wrapped || out.packages.size()>1 || !segments.front().step || segments.front().step==out.stream_bytes,
               "The MXF labels its clip-wrapped picture as frame-wrapped.");
-    if (out.clip_wrapped) split_clip(scan,segments,out);
+    if (out.clip_wrapped) split_clip(file,scan,segments,picture->duration,out);
     else {
         check_frame_index(callbacks,scan,segments,out);
         out.pictures.reserve(out.packages.size());

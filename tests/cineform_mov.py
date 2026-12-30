@@ -98,7 +98,7 @@ def trailer_control(binary, work, master):
     end = int(packet["pos"]) + int(packet["size"])
     changed = write_mutation(work, master, "wrong-group-trailer", patch(end-2, ">H", 1))
     assert native_hashes(changed) == native_hashes(master)
-    cli(binary, "inspect", changed, refuses="Invalid CineForm group trailer.")
+    cli(binary, "inspect", changed, refuses="Invalid CineForm trailer.")
     print("PASS group trailer guard with identical FFmpeg decode", flush=True)
 
 
@@ -125,10 +125,10 @@ def negatives(binary, work, master, fix, plan, output, trimmed):
         ("cropped-height", last+62, ">H", 1072, "display height"),
         ("precision", last+70, ">H", 12, "precision"),
         ("scan", last+78, ">H", 0, "scan"),
-        ("container-vendor", entry_at+20, ">I", 0, "sample entry header"),
+        ("two-pictures", entry_at+48, ">H", 2, "sample entry header"),
         ("beyond-8k", entry_at+32, ">H", 8208, "Unsupported CineForm raster"),
         ("unknown-extension", fields[b"colr"]-4, ">4s", b"glbl", "unsupported atom glbl"),
-        ("hdr", fields[b"colr"]+6, ">H", 16, "colour declaration"),
+        ("colour-type", fields[b"colr"], ">4s", b"nclx", "colour declaration"),
         ("interlaced-fiel", fields[b"fiel"], ">H", 0x0201, "progressive scan"),
         ("nonsquare", fields[b"pasp"]+4, ">I", 2, "pixel aspect"),
     ]
@@ -148,8 +148,8 @@ def negatives(binary, work, master, fix, plan, output, trimmed):
         ("rgb", {"pixel": "gbrp12le", "colour": False}, "Your fix: 12-bit, RGB 4:4:4"),
         ("rgba", {"pixel": "gbrap12le", "colour": False}, "Your fix: 12-bit, RGB 4:4:4"),
         ("25fps", {"rate": "25"}, "Set the frame rate to"),
-        ("24.5fps", {"rate": "49/2"}, "Unsupported CineForm frame rate"),
-        ("unsupported-raster", {"raster": "1024x768"}, "Unsupported CineForm raster"),
+        ("24.5fps", {"rate": "49/2"}, "Set the frame rate to"),
+        ("other-raster", {"raster": "1024x768"}, "Set the resolution to"),
         ("486-422", {"raster": "720x486"}, "4:2:2 lowpass alignment"),
         ("different-colour", {"colour": False}, "Your fix: no color tag"),
     ):

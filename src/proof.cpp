@@ -74,6 +74,11 @@ void each_box(const File& file,uint64_t at,uint64_t end,Visit visit) {
     }
 }
 
+bool is_pcm(std::string_view codec) {
+    constexpr std::string_view codecs[]{"sowt","twos","in24","in32","fl32","lpcm"};
+    return std::find(std::begin(codecs),std::end(codecs),codec)!=std::end(codecs);
+}
+
 Words sample_words(const File& file,const BoxExtent& descriptions) {
     const auto entry=descriptions.body()+8;
     const auto end=entry+number(file,entry,descriptions.end(),4);
@@ -118,13 +123,16 @@ uint64_t first_shown(const File& file,const StoredTrack& track) {
     return start/track.ticks;
 }
 
-std::vector<Extent> read_extents(const File& file,const BoxExtent& table,uint64_t samples,const Callbacks& callbacks) {
+std::vector<Extent> read_extents(const File& file,const BoxExtent& table,uint64_t samples,bool sound,const Callbacks& callbacks) {
     const auto size_box=need(file,table,"stsz",callbacks);
-    const auto fixed=number(file,size_box.body()+4,size_box.end(),4);
+    auto fixed=number(file,size_box.body()+4,size_box.end(),4);
     std::optional<Rows> sizes;
     if (!fixed) sizes.emplace(file,size_box,8,4);
     require((fixed ? number(file,size_box.body()+8,size_box.end(),4) : sizes->count)==samples,
             "Second check: the size table and timing table disagree.");
+    // QuickTime's own writers put 1 here for PCM. The sample description then holds the size.
+    const auto descriptions=need(file,table,"stsd",callbacks);
+    if (sound && fixed==1 && is_pcm(tag(file,descriptions.body()+12))) fixed=sample_words(file,descriptions).frame();
     const Rows runs(file,need(file,table,"stsc",callbacks),4,12);
     const auto short_offsets=find_box(file,table.body(),table.end(),"stco",callbacks);
     const Rows offsets(file,short_offsets ? *short_offsets : need(file,table,"co64",callbacks),4,short_offsets ? 4 : 8);
@@ -151,7 +159,7 @@ std::vector<Extent> read_extents(const File& file,const BoxExtent& table,uint64_
 struct StoredMovie {
     const File& file;
     std::vector<BoxExtent> boxes;
-    BoxExtent media{};
+    std::vector<BoxExtent> media;
     std::vector<StoredTrack> tracks;
 
     StoredMovie(const File& input,const Callbacks& callbacks) : file(input) {
@@ -159,17 +167,14 @@ struct StoredMovie {
         for (uint64_t at=0;at<file.size();) {
             boxes.push_back(next_box(file,at,file.size(),true));
             const auto& box=boxes.back();
-            if (box.type=="mdat") {
-                require(media.size==0,"Second check: the movie has two media boxes.");
-                media=box;
-            }
+            if (box.type=="mdat") media.push_back(box);
             if (box.type=="moov") {
                 require(!index,"Second check: the movie has two indexes.");
                 index=box;
             }
             at=box.end();
         }
-        require(index && media.size,"Second check: the movie has no index or media.");
+        require(index && !media.empty(),"Second check: the movie has no index or media.");
         for (auto at=index->body();index->end()-at>=8;) {
             const auto box=next_box(file,at,index->end());
             if (box.type=="trak") tracks.push_back(read_track(box,callbacks));
@@ -187,7 +192,7 @@ struct StoredMovie {
         if (timing.count) result.ticks=timing.at(0,4,4);
         if (const auto edits=find_box(file,track.body(),track.end(),"edts",callbacks))
             result.edits=find_box(file,edits->body(),edits->end(),"elst",callbacks);
-        result.extents=read_extents(file,table,result.samples,callbacks);
+        result.extents=read_extents(file,table,result.samples,result.handler=="soun",callbacks);
         result.descriptions=need(file,table,"stsd",callbacks);
         return result;
     }
@@ -212,14 +217,18 @@ struct StoredMovie {
                 if (extent.size) all.push_back(extent);
         std::sort(all.begin(),all.end(),[](const Extent& a,const Extent& b) { return a.offset<b.offset; });
         std::vector<Span> gaps;
-        auto at=media.body();
-        for (const auto& extent:all) {
-            require(extent.offset>=at && extent.offset<=media.end() && extent.size<=media.end()-extent.offset,
-                    "Second check: samples overlap or leave the media.");
-            if (extent.offset>at) gaps.push_back({at,extent.offset-at});
-            at=extent.offset+extent.size;
+        auto extent=all.begin();
+        for (const auto& box:media) {
+            auto at=box.body();
+            for (;extent!=all.end() && extent->offset<box.end();++extent) {
+                require(extent->offset>=at && extent->size<=box.end()-extent->offset,
+                        "Second check: samples overlap or leave the media.");
+                if (extent->offset>at) gaps.push_back({at,extent->offset-at});
+                at=extent->offset+extent->size;
+            }
+            if (at<box.end()) gaps.push_back({at,box.end()-at});
         }
-        if (at<media.end()) gaps.push_back({at,media.end()-at});
+        require(extent==all.end(),"Second check: samples overlap or leave the media.");
         return gaps;
     }
 };
@@ -417,7 +426,9 @@ void check_new_layout(const StoredMovie& master,const StoredMovie& output) {
     std::vector<std::string> kept,metadata,written;
     for (const auto& box:master.boxes) {
         if (box.type=="meta") metadata.push_back(box.type);
-        else if (box.type!="free" && box.type!="wide") kept.push_back(box.type);
+        else if (box.type!="free" && box.type!="wide" && box.type!="skip" &&
+                 // The new movie holds all of its media in one box.
+                 (box.type!="mdat" || std::find(kept.begin(),kept.end(),"mdat")==kept.end())) kept.push_back(box.type);
     }
     kept.insert(kept.end(),metadata.begin(),metadata.end());
     for (const auto& box:output.boxes) written.push_back(box.type);

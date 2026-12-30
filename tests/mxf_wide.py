@@ -517,6 +517,7 @@ def atom():
     print(f"{sum(passed)} of {len(passed)} layouts passed in atom, one mislabelled writer refused")
     assert all(passed)
     atom_clock()
+    atom_padding()
 
 
 def atom_clock():
@@ -581,6 +582,71 @@ def atom_clock():
         assert output.read_bytes() == taken, name
         output.unlink()
         print("PASS OP-Atom clock", name, flush=True)
+
+
+def padded(data, count, padding):
+    """The file as Media Composer closes it: zeros after the last picture, and one more index entry where they start."""
+    items = list(klvs(data))
+    essence = max(items, key=lambda item: item.end - item.value)
+    step = (essence.end - essence.value) // count
+    pieces, moved, at = [], {}, 0
+    for item in items:
+        raw = data[item.start:item.end]
+        if item is essence:
+            width = item.value - item.start - 17
+            raw = raw[:17] + (len(raw) - 17 - width + len(padding)).to_bytes(width, "big") + raw[17 + width:] + padding
+        elif item.key[4:6] == b"\x02\x53" and item.key[8:14] == bytes.fromhex("0d0102010110"):
+            entries = b"".join(b"\0\0\x80" + struct.pack(">Q", i * step) for i in range(count + 1))
+            fields, pos = {}, item.value
+            while pos < item.end:
+                tag, length = struct.unpack_from(">HH", data, pos)
+                fields[tag] = data[pos + 4:pos + 4 + length]
+                pos += 4 + length
+            fields |= {0x3F05: bytes(4), 0x3F0D: struct.pack(">Q", count + 1),
+                       0x3F0A: struct.pack(">II", count + 1, 11) + entries}
+            value = b"".join(struct.pack(">HH", tag, len(field)) + field for tag, field in fields.items())
+            grown, raw = len(raw), item.key + b"\x83" + len(value).to_bytes(3, "big") + value
+            grown = len(raw) - grown
+        moved[item.start] = at
+        pieces.append(bytearray(raw))
+        at += len(raw)
+    for item, piece in zip(items, pieces):
+        head = item.value - item.start
+        if item.key[4:6] == b"\x02\x05" and item.key[8:13] == bytes.fromhex("0d01020101") and item.key[13] in (2, 3, 4):
+            for field in (8, 16, 24):
+                old, = struct.unpack_from(">Q", piece, head + field)
+                struct.pack_into(">Q", piece, head + field, moved[old])
+            index, = struct.unpack_from(">Q", piece, head + 40)
+            if index:
+                struct.pack_into(">Q", piece, head + 40, index + grown)
+        elif item.key[8:14] == bytes.fromhex("0d0102010111"):
+            for pos in range(head, len(piece) - 4, 12):
+                old, = struct.unpack_from(">Q", piece, pos + 4)
+                struct.pack_into(">Q", piece, pos + 4, moved[old])
+    return b"".join(pieces), moved[essence.start] + essence.value - essence.start, step
+
+
+def atom_padding():
+    """Zeros that Media Composer leaves after the last picture are neither a picture nor damage."""
+    master, fix = bmx("a-padding", "dnxhd", "1237", "25", (), (), "01:00:00:00", (), "avid")
+    good, output = master.read_bytes(), WORK / "a-padding-output.mxf"
+    donor = fix.read_bytes()
+    source = max(klvs(donor), key=lambda item: item.end - item.value).value
+    for name, padding in (("one byte", bytes(1)), ("Media Composer's 24576 bytes", bytes(24576))):
+        data, pictures, step = padded(good, MASTER, padding)
+        master.write_bytes(data)
+        expected = bytearray(data)
+        expected[pictures + FIRST * step:pictures + (FIRST + COUNT) * step] = \
+            donor[source + DONOR_FIRST * step:source + (DONOR_FIRST + COUNT) * step]
+        ok(CLI, "splice", "-i", master, "-patch", fix, "--in", FIRST, "--duration", f"{COUNT}f", "--source-in", DONOR_FIRST,
+           "--full-decode", output)
+        assert output.read_bytes() == expected, name
+        output.unlink()
+        print("PASS OP-Atom padding", name, flush=True)
+    for name, padding in (("data after the last picture", bytes(24575) + b"\1"), ("more padding than Avid writes", bytes(1024 * 1024 + 1))):
+        master.write_bytes(padded(good, MASTER, padding)[0])
+        refused("picture duration disagrees", "inspect", master)
+        print("PASS refused", name, flush=True)
 
 
 def package_ids(path):

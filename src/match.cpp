@@ -2,6 +2,7 @@
 #include "internal.hpp"
 #include "engine.hpp"
 #include "codecs/vc3.hpp"
+#include <numeric>
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
@@ -107,8 +108,12 @@ Settings settings(const Movie& movie) {
     // Two H:V numbers, or four fractions for the clean aperture.
     const auto* aspect=extension(video,"pasp");
     if (video.wrapper.empty()) {
-        const auto value=aspect && aspect->data.size()>=8 ? "pixel aspect "+std::to_string(u32(aspect->data,0))+":"+std::to_string(u32(aspect->data,4)) :
-                         std::string("no pixel aspect tag");
+        // Adobe writes square pixels as WIDTH:WIDTH.
+        const auto ratio=[&] {
+            const auto across=u32(aspect->data,0),down=u32(aspect->data,4),common=std::max(std::gcd(across,down),uint32_t(1));
+            return "pixel aspect "+std::to_string(across/common)+":"+std::to_string(down/common);
+        };
+        const auto value=aspect && aspect->data.size()>=8 ? ratio() : std::string("no pixel aspect tag");
         add("pixel aspect",value,"Match the master's pixel aspect ratio.");
         const auto* clean=extension(video,"clap");
         const auto fraction=[&](size_t at) { return decimal(double(u32(clean->data,at))/std::max(u32(clean->data,at+4),uint32_t(1))); };

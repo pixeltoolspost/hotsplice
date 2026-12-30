@@ -254,6 +254,12 @@ struct Programme {
         }
     }
 
+    bool padding(uint64_t at,uint64_t end) const {
+        if (at>=end || end-at>1024*1024) return false;
+        const auto bytes=walk.file.read(at,size_t(end-at));
+        return std::all_of(bytes.begin(),bytes.end(),[](uint8_t byte) { return !byte; });
+    }
+
     void split() {
         const auto& item=walk.items[picture_items.front()];
         uint64_t previous=0;
@@ -265,7 +271,9 @@ struct Programme {
             for (const auto& table:tables)
                 for (uint64_t i=0;i<table.duration;++i)
                     offsets.push_back(field_at(table.entries,size_t(8+i*(11+4*table.slices)+3),8));
-            if (offsets.back()!=item.size()) offsets.push_back(item.size());
+            // Zeros after the last indexed picture are Media Composer's padding. No picture is all zeros.
+            if (offsets.back()!=item.size() && !padding(item.value+offsets.back(),item.value+item.size()))
+                offsets.push_back(item.size());
             for (size_t i=0;i+1<offsets.size();++i) {
                 require(offsets[i]==previous && offsets[i+1]>offsets[i] && offsets[i+1]<=item.size(),
                         "MXF check: the clip index disagrees with its picture data.");

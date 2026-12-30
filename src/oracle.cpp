@@ -182,7 +182,7 @@ struct Demux {
                     const auto aspect=stream->sample_aspect_ratio;
                     const auto color=std::find_if(track.video_extensions.begin(),track.video_extensions.end(),
                         [](const Atom& atom) { return atom.type=="colr"; });
-                    // The validated nclc IDs and FFmpeg's H.273 enums agree for the allowlist.
+                    // nclc IDs and FFmpeg's H.273 enums agree.
                     const auto value=[&](unsigned offset,int unspecified) {
                         if (color==track.video_extensions.end()) return unspecified;
                         return int(color->data[offset])<<8 | color->data[offset+1];
@@ -745,9 +745,9 @@ struct MxfDemux {
     AVPacket* packet{};
     AVStream* video{};
     std::vector<int> sounds; // stream indices in programme order
-    uint64_t next_picture{};
+    uint64_t next_picture{},padding{};
 
-    explicit MxfDemux(const Movie& movie) : input{movie.file},picture(movie.tracks[Video]) {
+    explicit MxfDemux(const Movie& movie) : input{movie.file},picture(movie.tracks[Video]),padding(movie.mxf->clip_padding) {
         try {
             constexpr int buffer_size=128*1024;
             auto* buffer=static_cast<uint8_t*>(av_malloc(buffer_size));
@@ -809,11 +809,18 @@ struct MxfDemux {
         }
     }
     bool is_picture() const { return packet->stream_index==video->index; }
+    // FFmpeg returns the zeros that Media Composer leaves after the last picture as one more packet.
+    bool is_padding() const {
+        return padding && is_picture() && next_picture==picture.samples && uint64_t(packet->size)==padding &&
+               std::all_of(packet->data,packet->data+packet->size,[](uint8_t byte) { return !byte; });
+    }
     bool next() {
-        av_packet_unref(packet);
-        const auto status=av_read_frame(format,packet);
-        if (status==AVERROR_EOF) return false;
-        av_ok(status,"FFmpeg read MXF packet");
+        do {
+            av_packet_unref(packet);
+            const auto status=av_read_frame(format,packet);
+            if (status==AVERROR_EOF) return false;
+            av_ok(status,"FFmpeg read MXF packet");
+        } while (is_padding());
         require(!(packet->flags & AV_PKT_FLAG_CORRUPT) && packet->size>0,"FFmpeg reported a damaged MXF packet");
         if (is_picture()) {
             require((packet->flags & AV_PKT_FLAG_KEY) && packet->pts==int64_t(next_picture) && packet->dts==packet->pts,

@@ -57,6 +57,16 @@ struct Span { uint64_t offset, size; };
 struct Chunk { Span bytes; uint32_t first, count; };
 enum TrackIndex { Video, Audio, Timecode, Opaque };
 enum class MovieUse { Picture, AudioDonor, Inspect };
+// What a CineForm fix must share with its master, beyond the picture format.
+struct CineformFormat {
+    // GoPro's encoder is inside Resolve, Adobe apps and GoPro's own. False for FFmpeg's encoder.
+    bool sdk{};
+    uint16_t ffmpeg_qualities{}; // every FFmpeg quality whose quantizers fit
+    uint32_t sdk_quality{};
+    uint16_t color_space{};
+    Bytes look; // stored settings that change how a decoder shows the picture
+    bool operator==(const CineformFormat&) const = default;
+};
 struct Track {
     TrackIndex kind{};
     uint32_t id{}, scale{}, delta{}, samples{};
@@ -75,7 +85,7 @@ struct Track {
     uint8_t dnx_container_depth{};
     std::array<uint8_t,5> prores_format{};
     uint16_t prores_flag_nibbles{};
-    uint16_t cineform_qualities{};
+    CineformFormat cineform;
     bool drop_frame{};
     uint32_t timecode_delta{};
     std::string codec;

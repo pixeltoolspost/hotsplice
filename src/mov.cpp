@@ -22,6 +22,7 @@ constexpr size_t max_metadata = 256 * 1024 * 1024;
 // FFmpeg opens at most 1000 streams, so a movie with more tracks could never be verified.
 constexpr auto max_tracks = 1000;
 constexpr uint64_t max_video_sample = 1024 * 1024 * 1024;
+constexpr size_t max_media_boxes = 16;
 
 uint16_t u16(const Bytes& b, size_t p) {
     require(p <= b.size() && b.size() - p >= 2, "truncated 16-bit field");
@@ -185,7 +186,10 @@ void unity_matrix(const Bytes& b, size_t at) {
 std::vector<std::string_view> pcm_layout(const Bytes& data,unsigned channels) {
     require(data.size()>=16 && !u32(data,0),"The PCM channel layout has an unsupported header.");
     const auto layout=u32(data,4),bitmap=u32(data,8),count=u32(data,12);
-    require(data.size()==16+uint64_t(count)*20,"The PCM channel layout is incomplete.");
+    // Core Audio leaves room for channel descriptions that a named layout doesn't use.
+    const auto described=16+uint64_t(count)*20;
+    require(data.size()==described || (!count && layout && (data.size()-16)%20==0),
+            "The PCM channel layout is incomplete.");
     std::vector<std::string_view> labels;
     if (layout==0) {
         require(!bitmap && count==channels,"The PCM channel descriptions disagree with the channel count.");
@@ -229,7 +233,8 @@ PcmFormat pcm_description(const Bytes& b,uint32_t scale) {
         require(flags==((pcm.floating ? 9u : 12u)|(pcm.big_endian ? 2u : 0u)),
                 "The PCM format must be packed and interleaved.");
     } else {
-        require(codec!="lpcm" && !u16(b,30) && (u16(b,28)==0 || u16(b,28)==0xfffe),
+        // QuickTime's own writers put -1 in the compression ID of uncompressed sound.
+        require(codec!="lpcm" && !u16(b,30) && (u16(b,28)==0 || u16(b,28)>=0xfffe),
                 "The MOV needs an uncompressed PCM sample description.");
         pcm.channels=u16(b,24);
         pcm.bits=codec=="sowt" || codec=="twos" ? 16 : codec=="in24" ? 24 : 32;
@@ -500,47 +505,59 @@ void read_dnx_frames(const File& file,Track& track) {
     }
 }
 
+// The version, vendor, quality and compressor fields only name the writer. The packets are what counts,
+// and read_frames() checks every one. check_video_compatibility() compares the fields.
 void check_cineform_description(Track& track) {
     const auto& b=track.description;
-    require(b.size()>=86 && !u32(b,8) && !u16(b,12) && !u32(b,16) && tag(b,20)=="FFMP" &&
-            u32(b,24)==0x200 && u32(b,28)==0x200 &&
-            u32(b,36)==0x00480000 && u32(b,40)==0x00480000 && !u32(b,44) &&
-            u16(b,48)==1 && b[50]<=31 && u16(b,82)==24 && u16(b,84)==0xffff,
-            "Unsupported CineForm video sample entry header. Use the qualified FFmpeg MOV layout.");
-    const std::string_view compressor(reinterpret_cast<const char*>(b.data()+51),b[50]);
-    require(compressor.starts_with("Lavc") && compressor.ends_with(" cfhd") && compressor.size()>9 &&
-            compressor.substr(4,compressor.size()-9).find_first_not_of("0123456789.")==compressor.npos &&
-            std::all_of(b.begin()+51+b[50],b.begin()+82,[](uint8_t byte) { return byte==0; }),
-            "Unsupported CineForm compressor name or padding.");
+    require(b.size()>=86 && !u32(b,8) && !u16(b,12) && !u32(b,44) && u16(b,48)<=1 && b[50]<=31 &&
+            (u16(b,82)==24 || u16(b,82)==32) && u16(b,84)==0xffff,
+            "Unsupported CineForm video sample entry header.");
     track.width=u16(b,32);
     track.height=u16(b,34);
-    const bool sd=track.width==720 && (track.height==480 || track.height==486 || track.height==576);
-    const bool hd=(track.width==1280 && track.height==720) ||
-                  ((track.width==1920 || track.width==2048) && track.height==1080);
-    const bool uhd=(track.width==3840 || track.width==4096) && track.height==2160;
-    const bool eight_k=(track.width==7680 || track.width==8192) && track.height==4320;
-    require(sd || hd || uhd || eight_k,"Unsupported CineForm raster.");
+    // The transform needs whole blocks across. Rows are padded inside the picture. 4:2:2 needs a width that is
+    // a multiple of 16, which cfhd::read_frames() checks.
+    require(track.width>=64 && track.height>=64 && track.width<=8192 && track.height<=4320,"Unsupported CineForm raster.");
+    require(track.width%8==0,"Unsupported CineForm raster. Use a width that is a multiple of 16.");
     track.picture.codec=PictureCodec::CineForm;
     track.picture.width=track.width;
     track.picture.height=track.height;
-    track.video_extensions=atoms(b,86,b.size(),0,nullptr,false);
-    allow(track.video_extensions," fiel pasp colr ");
+    bool terminator=false; // Older QuickTime writers end the entry with four zero bytes.
+    track.video_extensions=atoms(b,86,b.size(),0,&terminator,false);
+    allow(track.video_extensions," fiel pasp colr gama clap ");
     for (const auto& atom:track.video_extensions) {
         require(!atom.extended_size,"Unsupported extended CineForm sample-entry atom.");
+        if (atom.type=="gama") require(atom.data.size()==4 && u32(atom.data,0),"Invalid CineForm gama extension.");
+        if (atom.type=="clap") check_clap(atom.data,track.width,track.height);
         if (atom.type=="fiel")
             require(atom.data==Bytes{1,0},"CineForm fiel must signal progressive scan.");
         if (atom.type=="pasp")
-            require(atom.data.size()==8 && u32(atom.data,0)==1 && u32(atom.data,4)==1,
+            require(atom.data.size()==8 && u32(atom.data,0) && u32(atom.data,0)==u32(atom.data,4),
                     "CineForm pixel aspect must be 1:1.");
         if (atom.type=="colr") {
-            constexpr uint16_t allowed_colors[][3]{{1,1,1},{6,6,6},{5,6,5},{5,5,5}};
-            require(atom.data.size()==10 && tag(atom.data,0)=="nclc" &&
-                    std::any_of(std::begin(allowed_colors),std::end(allowed_colors),[&](const auto& color) {
-                        return u16(atom.data,4)==color[0] && u16(atom.data,6)==color[1] &&
-                               u16(atom.data,8)==color[2];
-                    }),"Unsupported CineForm colour declaration. Use qualified BT.709 or BT.601 nclc.");
+            require(atom.data.size()==10 && tag(atom.data,0)=="nclc","Unsupported CineForm colour declaration. Use an nclc tag.");
         }
     }
+}
+
+// QuickTime ends the entry after one reserved byte, and Resolve can follow that with a reel name.
+// Other writers pad it to 36 bytes.
+size_t timecode_entry_size(const Bytes& entry) {
+    const bool named=entry.size()>=42 && tag(entry,38)=="name" && u32(entry,34)==entry.size()-34;
+    return entry.size()==34 || named ? 34 : 36;
+}
+
+// Adobe and GoPro give the timecode its own clock and round it: 2997/125 stands for 24000/1001.
+// Returns the frame length on the track's clock, or zero when it isn't whole there.
+uint32_t timecode_delta(uint32_t scale,uint32_t delta,uint32_t track_scale,uint32_t nominal_fps) {
+    if (scale==track_scale) return delta;
+    if (!scale || !delta || !nominal_fps) return 0;
+    uint64_t rate=scale,frame=delta;
+    if (uint64_t(delta)*nominal_fps*999==uint64_t(scale)*1000) {
+        rate=uint64_t(nominal_fps)*1000;
+        frame=1001;
+    }
+    const auto ticks=track_scale*frame;
+    return ticks%rate || ticks/rate>UINT32_MAX ? 0 : uint32_t(ticks/rate);
 }
 
 void check_description(const Bytes& b, TrackIndex kind, Track& t) {
@@ -601,16 +618,15 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
     } else if (kind == Audio) {
         t.pcm=pcm_description(b,t.scale);
     } else {
-        // QuickTime ends the entry after one reserved byte. Other writers pad it to 36 bytes.
         // Flag 4 permits negative timecode. The start value must still lie within one day.
-        const bool short_entry=b.size()==34;
-        require(codec=="tmcd" && (short_entry || b.size()>=36) && u32(b,16)==0 &&
-                (u32(b,20)<=1 || u32(b,20)==4) && u32(b,24)==t.scale && !b[33] &&
-                (short_entry || !u16(b,34)),
+        const auto entry_size=timecode_entry_size(b);
+        require(codec=="tmcd" && b.size()>=entry_size && u32(b,16)==0 &&
+                (u32(b,20)<=1 || u32(b,20)==4) && !b[33] &&
+                (entry_size==34 || !u16(b,34)),
                 "expected supported timecode description");
         t.drop_frame=u32(b,20)==1;
         t.nominal_fps=b[32];
-        t.timecode_delta=u32(b,28);
+        t.timecode_delta=timecode_delta(u32(b,24),u32(b,28),t.scale,t.nominal_fps);
         require(t.nominal_fps && t.timecode_delta,
                 "Invalid timecode rate. Export with continuous timecode or use a master without a timecode track.");
         const auto nominal=(uint64_t(t.scale)+t.timecode_delta/2)/t.timecode_delta;
@@ -621,7 +637,7 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
             require((t.nominal_fps==30 || t.nominal_fps==60 || t.nominal_fps==120) &&
                     uint64_t(t.scale)*1001==uint64_t(t.timecode_delta)*nominal*1000,
                     "Drop-frame timecode requires 29.97, 59.94, or 119.88 fps.");
-        auto extensions = atoms(b,short_entry ? b.size() : 36,b.size());
+        auto extensions = atoms(b,entry_size,b.size());
         allow(extensions," name udta meta ");
         check_descriptive_atoms(extensions);
         for (const auto& extension : extensions)
@@ -653,10 +669,15 @@ uint32_t timecode_reference(Atom& track) {
         return atom.type=="tref";
     });
     if (reference==track.children.end()) return 0;
-    allow(reference->children," tmcd ");
-    auto& link=reference->one("tmcd").data;
-    require(link.size()==4 && u32(link,0),"unsupported timecode linkage");
-    return u32(link,0);
+    allow(reference->children," tmcd chap ");
+    // QuickTime zeroes a reference when it removes the track it named.
+    uint32_t timecode=0;
+    for (const auto& link:reference->children) {
+        require(link.data.size()==4 && (link.type=="tmcd" || !u32(link.data,0)),
+                link.type=="tmcd" ? "unsupported timecode linkage" : "unsupported atom chap");
+        if (link.type=="tmcd") timecode=u32(link.data,0);
+    }
+    return timecode;
 }
 
 // Accept the floor or ceiling of the finer duration on the coarser clock.
@@ -703,8 +724,9 @@ uint64_t media_start(const Bytes& bytes,uint64_t track_duration,bool allow_trim)
 }
 
 Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
-                  uint32_t movie_scale, Span mdat) {
-    allow(track.children," tkhd tref edts mdia udta meta tapt ");
+                  uint32_t movie_scale, const std::vector<Span>& media) {
+    // QuickTime's load settings are a preloading hint.
+    allow(track.children," tkhd tref edts mdia udta meta tapt load ");
     check_descriptive_atoms(track.children);
     const auto& tkhd = track.one("tkhd").data;
     const auto tkhd_extra=header_extension(tkhd,84);
@@ -729,7 +751,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     if (kind == Video)
         require(t.display_width && t.display_width <= INT32_MAX &&
                 t.display_height && t.display_height <= INT32_MAX,"invalid tkhd display dimensions");
-    else if (kind!=Opaque)
+    else if (kind==Audio) // Resolve gives its timecode track the size of the picture.
         require(!t.display_width && !t.display_height,"unexpected nonvideo track dimensions");
     t.id = track_id(track);
     require(t.id != 0, "zero track ID");
@@ -807,12 +829,12 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         t.description.assign(sd.begin()+8, sd.end());
         check_description(t.description,kind,t);
     }
-    // Bit 3 is QuickTime's track-in-poster flag, which its DNx movies set. Other writers use the bit
+    // Bit 3 is QuickTime's track-in-poster flag, which its DNx and CineForm movies set. Other writers use the bit
     // to say the track size is only an aspect ratio, so other picture formats keep refusing it.
-    require(!poster || kind==Opaque || kind==Timecode || t.picture.is_dnx(),"unsupported track header");
+    require(!poster || kind!=Video || t.picture.is_dnx() || t.picture.is_cineform(),"unsupported track header");
     // The picture format is known only after the sample description is read.
     allow(tbl.children,kind==Opaque ? " stsd stts stsc stsz stco co64 stss ctts sdtp sgpd sbgp " :
-                        kind==Video && t.picture.is_dnx() ? " stsd stts stsc stsz stco co64 stss ctts sdtp " :
+                        kind==Video && !t.picture.is_prores() ? " stsd stts stsc stsz stco co64 stss ctts sdtp " :
                                       " stsd stts stsc stsz stco co64 stss ctts ");
     for (const auto& aperture:t.apertures)
         if (aperture.type=="enof" && !t.picture.is_dnx())
@@ -859,6 +881,8 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     uint32_t fixed = u32(sz,4);
     require(!u32(sz,0) && u32(sz,8) == t.samples &&
             sz.size() == 12 + (fixed ? 0 : uint64_t(t.samples) * 4), "invalid sample sizes");
+    // QuickTime's own writers put 1 here for sound. The sample description then holds the size.
+    if (kind == Audio && fixed == 1) fixed = uint32_t(t.pcm.frame_bytes());
     require(kind == Video || kind == Opaque || (kind == Audio && fixed == t.pcm.frame_bytes()) ||
             (kind == Timecode && fixed == 4), "unsupported sample size layout");
     const auto& sc = tbl.one("stsc").data;
@@ -884,18 +908,23 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         prior = first;
     }
     uint32_t sample = 0, run = 0;
-    uint64_t track_bytes = 0;
+    uint64_t track_bytes = 0, media_bytes = 0;
+    for (const auto span:media) media_bytes+=span.size;
     for (uint32_t j = 0; j < chunks; ++j) {
         if (run+1 < runs && u32(sc,8+size_t(run+1)*12) == j+1) ++run;
         uint32_t count = u32(sc,12+size_t(run)*12);
         require(count <= t.samples-sample, "excess chunk samples");
         size_t p = 8 + size_t(j)*width;
         uint64_t start = width == 8 ? u64(co,p) : u32(co,p);
-        require(start >= mdat.offset && start < mdat.offset+mdat.size, "chunk outside mdat");
+        const auto box=std::find_if(media.begin(),media.end(),[start](Span span) {
+            return start>=span.offset && start-span.offset<span.size;
+        });
+        require(box!=media.end(), "chunk outside mdat");
+        const auto mdat=*box;
         uint64_t length = uint64_t(count)*fixed;
         require(length <= mdat.offset+mdat.size-start, "chunk exceeds mdat");
         // Reused fixed-size samples can claim billions of frames. Refuse before storing them.
-        require(length <= mdat.size-track_bytes, "overlapping media chunks");
+        require(length <= media_bytes-track_bytes, "overlapping media chunks");
         if (kind==Video || (kind==Opaque && !fixed)) {
             length=0;
             for (uint32_t i = 0; i < count; ++i) {
@@ -910,7 +939,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
             }
         }
         require(length <= mdat.offset+mdat.size-start, "chunk exceeds mdat");
-        require(length <= mdat.size-track_bytes, "overlapping media chunks");
+        require(length <= media_bytes-track_bytes, "overlapping media chunks");
         track_bytes += length;
         t.chunks.push_back({{start,length},sample,count});
         sample += count;
@@ -1001,7 +1030,7 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
         throw std::runtime_error("MXF is read-only. Use inspect or describe to inventory it.");
 #endif
     }
-    Span mdat{};
+    std::vector<Span> media;
     uint64_t metadata_bytes=0;
     for (uint64_t pos = 0; pos < file.size();) {
         auto head = file.read(pos,8);
@@ -1016,18 +1045,21 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
             size = file.size()-pos;
         require(size >= header && size <= file.size()-pos, "invalid top-level atom extent");
         if (type == "mdat") {
-            require(!mdat.offset && size > header, "expected one nonempty mdat");
-            mdat = {pos+header,size-header};
+            // Resolve once wrote its timecode sample in a second media box.
+            require(size > header && media.size()<max_media_boxes, "invalid media box");
+            media.push_back({pos+header,size-header});
         } else if (type == "ftyp") {
-            require(pos == 0 && size == 20 && header == 8, "unsupported QuickTime brand");
-            ftyp = file.read(pos,20);
-            require(tag(ftyp,8) == "qt  " && tag(ftyp,16) == "qt  ", "expected QuickTime MOV");
+            require(pos == 0 && (size == 20 || size == 32) && header == 8, "unsupported QuickTime brand");
+            ftyp = file.read(pos,size);
+            // QuickTime's own writer leaves three empty brands after its name.
+            require(tag(ftyp,8) == "qt  " && tag(ftyp,16) == "qt  " &&
+                    std::all_of(ftyp.begin()+20,ftyp.end(),[](uint8_t byte) { return !byte; }), "expected QuickTime MOV");
         } else if (type == "moov" || type == "meta") {
             require(size <= max_metadata-metadata_bytes, "metadata size limit");
             metadata_bytes+=size;
             if (type == "moov") {
                 require(metadata.type.empty() && header == 8, "invalid moov extent");
-                faststart=!mdat.offset;
+                faststart=media.empty();
                 auto bytes = file.read(pos,size);
                 metadata = std::move(atoms(bytes,0,bytes.size()).front());
             } else {
@@ -1036,11 +1068,12 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
                 check_meta(Bytes(file_meta.begin()+header,file_meta.end()));
             }
         } else {
-            require(type == "wide" || type == "free", "unsupported top-level atom " + printable(type));
+            require(type == "wide" || type == "free" || type == "skip", "unsupported top-level atom " + printable(type));
         }
         pos += size;
     }
-    require(mdat.offset && !ftyp.empty() && !metadata.type.empty(), "missing movie atoms");
+    // A movie from before the ftyp box has no brand. Its index still has to be QuickTime.
+    require(!media.empty() && !metadata.type.empty(), "missing movie atoms");
     allow(metadata.children," mvhd trak udta meta ",true);
     require(std::count_if(metadata.children.begin(),metadata.children.end(),[](const Atom& atom) {
         return atom.type=="trak";
@@ -1077,7 +1110,7 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
             tracks.emplace_back();
             links.push_back(0);
         }
-        auto parsed=parse_track(a,kind,duration,movie_scale,mdat);
+        auto parsed=parse_track(a,kind,duration,movie_scale,media);
         require(std::none_of(tracks.begin(),tracks.end(),[&](const Track& track) {
             return track.id==parsed.id;
         }),"duplicate track ID");
@@ -1122,14 +1155,13 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
         require(spans[i-1].offset+spans[i-1].size <= spans[i].offset, "overlapping media chunks");
     if (v.picture.is_dnx()) read_dnx_frames(file,v);
     else if (v.picture.is_cineform()) {
-        require(v.display_width==(uint32_t(v.width)<<16) && v.display_height==(uint32_t(v.height)<<16) &&
-                v.apertures.empty(),"CineForm requires the coded display raster without track aperture atoms.");
-        const std::pair<unsigned,unsigned> rates[]{
-            {24000,1001},{24,1},{25,1},{30000,1001},{30,1},{48000,1001},{48,1},{50,1},
-            {60000,1001},{60,1},{100,1},{120000,1001},{120,1}};
-        require(std::any_of(std::begin(rates),std::end(rates),[&](const auto& rate) {
-            return uint64_t(v.scale)*rate.second==uint64_t(v.delta)*rate.first;
-        }),"Unsupported CineForm frame rate.");
+        const auto coded=[&](uint32_t width,uint32_t height) {
+            return width==(uint32_t(v.width)<<16) && height==(uint32_t(v.height)<<16);
+        };
+        require(coded(v.display_width,v.display_height) &&
+                std::all_of(v.apertures.begin(),v.apertures.end(),[&](const Atom& aperture) {
+                    return coded(u32(aperture.data,4),u32(aperture.data,8));
+                }),"CineForm requires the coded display raster and matching track apertures.");
         cfhd::read_frames(file,v,callbacks,phase);
     } else if (v.id) prores::read_frames(file,v);
 }
@@ -1272,7 +1304,7 @@ ClipTags clip_tags(const Movie& movie) {
     descriptive_tags(tags,movie.tracks[Video].video_extensions);
     const auto& timecode=movie.tracks[Timecode].description;
     if (timecode.size()>36) {
-        for (const auto& field:atoms(timecode,36,timecode.size()))
+        for (const auto& field:atoms(timecode,timecode_entry_size(timecode),timecode.size()))
             if (field.type=="name") add_tag(tags,"timecode_reel",preview_text(std::span(field.data).subspan(4)));
     }
     return tags;
@@ -1469,10 +1501,19 @@ void check_video_compatibility(const Movie& master,const Movie& donor) {
         return;
     }
     if (m.picture.is_cineform()) {
-        if (m.picture!=d.picture || m.cineform_qualities!=d.cineform_qualities)
+        if (m.picture!=d.picture || m.cineform.sdk!=d.cineform.sdk || m.cineform.ffmpeg_qualities!=d.cineform.ffmpeg_qualities ||
+            m.cineform.sdk_quality!=d.cineform.sdk_quality)
             throw CompatibilityFailure("picture_bitstream_mismatch",
                                        "CineForm pixel format or quality differs. Match export settings.");
-        if (m.description!=d.description)
+        if (m.cineform!=d.cineform)
+            throw CompatibilityFailure("picture_bitstream_mismatch",
+                                       "The color settings stored inside the CineForm pictures differ. Match export settings.");
+        // Resolve leaves random bytes after the compressor name, so two of its exports never match there.
+        const auto entry=[](Bytes bytes) {
+            std::fill(bytes.begin()+51+bytes.at(50),bytes.begin()+82,uint8_t{0});
+            return bytes;
+        };
+        if (entry(m.description)!=entry(d.description))
             throw CompatibilityFailure("picture_description_mismatch",
                                        "CineForm sample entries differ. Match export settings and writer.");
         return;
