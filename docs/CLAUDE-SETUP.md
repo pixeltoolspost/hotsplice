@@ -90,7 +90,15 @@ The practice master has a name spelled "Jonh Rivera." `title.mov` is the correct
 1. **Open the window.** On a Mac, press Command-Space, type `terminal` and press Return. On Windows, open **Start**, type `powershell` and press Enter.
 2. **Paste the command.** Copy all of it from Claude, paste it into that window and press Return.
 
-   Your Mac may say **Possible malware, Paste blocked**. Macs show this when someone who rarely uses Terminal pastes from a chat. Check that the command mentions `hotsplice` and ends with `approve` and a long code. If it does, click **Paste Anyway**. If it doesn't, don't paste it.
+   Your Mac may say **Possible malware, Paste blocked**. Take it seriously. Only click **Paste Anyway** if all of these are true:
+
+   - You asked Hot/Splice for this command in this chat, just now.
+   - It's a single line.
+   - It starts with the path to Python, and soon after has a path ending in `hotsplice_agent.py`.
+   - It ends with `approve` and a long code, with nothing after it.
+   - It has no `curl`, `;`, `&`, `|` or `$(` in it.
+
+   If anything is different, don't paste it. [Ask us](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) first.
 
 3. **Read these lines.** Check the file names, the timecode and the new name. "Donor" means your fix.
 
@@ -131,9 +139,13 @@ Change the file names and timecodes to yours.
 
 > Use Hot/Splice to check fix.mov against master.mov. If they match, plan to replace the frames starting at 01:00:12:00 and save it as master_v2.mov.
 
-> Here are my notes with timecodes, and a fix file for each. Use Hot/Splice to plan them all into one new master.
+For several fixes at once, first save a [fix list](FIX-LISTS.md) named `fixes.json` in the same folder.
 
-> Use Hot/Splice to verify master_v2.mov, tell me what changed, and list the joins I should watch.
+> Use Hot/Splice to plan the fixes in fixes.json into one new master called master_v2.mov.
+
+In the same chat, after the new file is written:
+
+> Verify the new movie, tell me what changed, and list the joins I should watch.
 
 You can put up to 32 fixes in one MOV master. MXF takes one fix at a time.
 
