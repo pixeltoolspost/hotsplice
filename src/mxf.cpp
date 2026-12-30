@@ -1007,7 +1007,10 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
 //    on it: without a stamp, or up to 30 fps, where the digits alone name a frame. Above that the
 //    rate decides which bit marks the second frame of a pair.
 // 5. Every stamp is an ST 12-1 timecode at a rate where that names one frame, and it names the
-//    frame the programme gives that picture.
+//    frame the programme gives that picture. Above 30 fps Resolve writes a plain count instead, with
+//    the tens digit cut to two bits. That form is used when all stamps have it, they name the
+//    programme's frames, and no other clock could have written them. In both forms the hour may
+//    count on past 23 where the programme crosses midnight, as Resolve writes it.
 //
 // Other timecode, such as in ancillary data or the file package's own track, isn't compared.
 constexpr auto clock_ambiguous="The MXF timecode is ambiguous. Use a zero-based frame.";
@@ -1052,24 +1055,42 @@ const char* read_clock(const std::vector<TimelineTrack>& tracks,Rate edit_rate,u
     return nullptr;
 }
 
-// Whether four ST 12-1 bytes name a frame of the clock. Only the BCD digits, the drop-frame flag
-// and, above 30 fps, the mark for the second frame of a pair do. The rest are colour frame and
-// binary group flags.
-bool names_frame(uint32_t stamp,const Track& clock,uint64_t frame) {
+uint64_t frames_in_day(const Track& clock) {
+    const uint32_t base=clock.nominal_fps;
+    return base*86400ull-(clock.drop_frame ? base/15*1296 : 0);
+}
+
+// The number a frame has when the labels that drop-frame skips are counted too.
+uint64_t label_number(const Track& clock,uint64_t frame) {
     const uint32_t base=clock.nominal_fps;
     const uint32_t skipped=clock.drop_frame ? base/15 : 0;
-    frame%=base*86400ull-skipped*1296;
+    frame%=frames_in_day(clock);
     if (skipped) {
         const auto block=base*600-9*skipped;
         const auto remainder=frame%block;
         frame+=9*skipped*(frame/block);
         if (remainder>=skipped) frame+=skipped*((remainder-skipped)/(base*60-skipped));
     }
-    const auto seconds=frame/base;
-    const auto expected=av_timecode_get_smpte({int(clock.scale),int(clock.delta)},clock.drop_frame,
-        int(seconds/3600),int(seconds/60%60),int(seconds%60),int(frame%base));
+    return frame;
+}
+
+enum class StampForm { Pairs, Count }; // ST 12-1, or the plain count Resolve writes above 30 fps
+
+// Whether four stamp bytes name a frame of the clock. Only the BCD digits, the drop-frame flag
+// and, above 30 fps, the mark for the second frame of a pair do. The rest are colour frame and
+// binary group flags.
+bool names_frame(uint32_t stamp,const Track& clock,uint64_t frame,StampForm form) {
+    const uint32_t base=clock.nominal_fps;
+    const auto number=label_number(clock,frame);
+    const auto seconds=number/base;
+    const int hour=int(seconds/3600),minute=int(seconds/60%60),second=int(seconds%60),shown=int(number%base);
+    const auto bcd=[](int value) { return uint32_t(value/10*16+value%10); };
+    const auto expected=form==StampForm::Pairs
+        ? av_timecode_get_smpte({int(clock.scale),int(clock.delta)},clock.drop_frame,hour,minute,second,shown)
+        : (bcd(shown)&0x3f)<<24 | uint32_t(clock.drop_frame)<<30 | bcd(second)<<16 | bcd(minute)<<8 | bcd(hour);
     const uint32_t field_mark=base<=30 ? 0 : base==50 ? 0x00000080 : 0x00800000;
-    return !((stamp^expected)&(0x3f7f7f3f | 0x40000000 | field_mark));
+    const auto matches=[&](uint32_t value) { return !((stamp^value)&(0x3f7f7f3f | 0x40000000 | field_mark)); };
+    return matches(expected) || (frame>=frames_in_day(clock) && matches((expected&~0x3fu) | bcd(hour+24)));
 }
 
 // The code a system pack states its package rate with (ST 326), or zero for a rate that has none.
@@ -1100,7 +1121,15 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
     const bool has_set=prefix(unversioned(out.elements[1]),package_set,15);
     // Each package is one frame here: a clip-wrapped picture with any other item was refused earlier.
     bool readable=has_pack && count==1+has_set;
-    bool agrees=true,rate_known=true;
+    bool rate_known=true;
+    // The clocks that could have written the stamps, by their distance from the programme's. The first
+    // two are the programme's own. A plain count leaves out 40 frames of its tens digit, and a single
+    // one may also be the first half of a pair, which has twice the number the digits show.
+    const uint64_t start=out.timecode,day=base ? frames_in_day(clock) : 0;
+    const auto shown=base ? label_number(clock,start)%base : 0;
+    struct Reading { uint64_t first; StampForm form; bool fits=true; } readings[]{
+        {start,StampForm::Pairs},{start,StampForm::Count},{start+40,StampForm::Count},{start<40 ? start+day-40 : start-40,StampForm::Count},
+        {start+2*(shown%40)-shown,StampForm::Pairs}};
     const auto programme_rate=package_rate({clock.scale,clock.delta});
     // The creation and user date and time stamps, each advertised by a bit in the first byte.
     struct Stamp { size_t at; uint8_t bit; uint64_t seen{}; } stamps[]{{23,0x20},{40,0x10}};
@@ -1124,7 +1153,8 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
                 if (advertised!=!all_zero(value) || (advertised && value[0]!=0x81)) readable=false;
                 else if (advertised) {
                     ++stamp.seen;
-                    if (base && one_frame) agrees&=names_frame(uint32_t(number(value,1,4)),clock,uint64_t(out.timecode)+i);
+                    if (base && one_frame) for (auto& reading:readings)
+                        reading.fits&=names_frame(uint32_t(number(value,1,4)),clock,reading.first+i,reading.form);
                 }
             }
         } else readable=false;
@@ -1141,9 +1171,12 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
         }
     }
     if (!rate_known) return clock_ambiguous;
-    if (!agrees) return clock_disagrees;
+    const bool standard=readings[0].fits;
+    if (!standard && !readings[1].fits) return clock_disagrees;
     for (const auto& stamp:stamps) readable&=!stamp.seen || stamp.seen==out.packages.size();
     if (!readable) return clock_unreadable;
+    if (!standard && std::any_of(readings+2,std::end(readings),[](const Reading& other) { return other.fits; }))
+        return clock_ambiguous;
     return !one_frame && (stamps[0].seen || stamps[1].seen) ? clock_unchecked : nullptr;
 }
 

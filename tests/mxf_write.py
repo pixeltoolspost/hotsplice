@@ -602,12 +602,12 @@ def frames_only(why, master, donor, start, label):
     assert master.read_bytes() == before
 
 
-def usable(master, donor, start, label):
+def usable(master, donor, start, label, warning=None):
     """Timecode places frame 3 of this master or fix."""
     output = master.parent / "placed.mxf"
     assert json.loads(ok(CLI, "--json", "tc", master, label))["result"]["frame"] == 3
     seen = json.loads(ok(CLI, "--json", "inspect", master))["result"]
-    assert seen["start_timecode"] == start and "master_timecode_warning" not in seen, seen
+    assert seen["start_timecode"] == start and seen.get("master_timecode_warning") == warning, seen
     for target, source, first, taken, place in ((master, donor, 3, 0, ("--in", label)),
                                                 (donor, master, 0, 3, ("--in", "0", "--source-in", label))):
         ok(CLI, "splice", "-i", target, "-patch", source, *place, "--duration", "1f", output)
@@ -641,6 +641,13 @@ def smpte(label, base, drop):
     digits = [value // 10 * 16 + value % 10 for value in (f, s, m, h)]
     return bytes([digits[0] | (0x40 if drop else 0), digits[1] | (0x80 if second and base != 50 else 0),
                   digits[2], digits[3] | (0x80 if second and base == 50 else 0)])
+
+
+def counted(label, base, drop):
+    """The bytes Resolve writes instead: the plain frame number, whose tens digit has only two bits."""
+    h, m, s, f = label
+    digits = [value // 10 * 16 + value % 10 for value in (f, s, m, h)]
+    return bytes([digits[0] & 0x3F | (0x40 if drop else 0), *digits[1:]])
 
 
 FILL = bytes.fromhex("060e2b34010101020301021001000000")
@@ -899,6 +906,206 @@ def clock_table(rate, start, label):
     assert not failed
 
 
+# Recorded from DaVinci Resolve 21.2.2 MXF OP1a exports: rate, programme start, and stamps by frame.
+RESOLVE_STAMPS = (
+    ("24000/1001", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001",
+     24: "00010001", 25: "01010001", 47: "23010001", 48: "00020001", 71: "23020001"}),
+    ("24000/1001", "10:00:00:07", {0: "07000010", 1: "08000010", 2: "09000010", 11: "18000010", 16: "23000010",
+     17: "00010010", 18: "01010010", 23: "06010010", 40: "23010010", 41: "00020010", 42: "01020010", 64: "23020010",
+     71: "06030010"}),
+    ("24000/1001", "23:59:59:02", {0: "02595923", 1: "03595923", 2: "04595923", 11: "13595923", 21: "23595923",
+     22: "00000024", 23: "01000024", 45: "23000024", 46: "00010024", 47: "01010024", 69: "23010024", 71: "01020024"}),
+    ("24", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001", 24: "00010001",
+     25: "01010001", 47: "23010001", 48: "00020001", 71: "23020001"}),
+    ("24", "10:00:00:07", {0: "07000010", 1: "08000010", 2: "09000010", 11: "18000010", 16: "23000010", 17: "00010010",
+     18: "01010010", 23: "06010010", 40: "23010010", 41: "00020010", 42: "01020010", 64: "23020010", 71: "06030010"}),
+    ("24", "23:59:59:02", {0: "02595923", 1: "03595923", 2: "04595923", 11: "13595923", 21: "23595923", 22: "00000024",
+     23: "01000024", 45: "23000024", 46: "00010024", 47: "01010024", 69: "23010024", 71: "01020024"}),
+    ("25", "10:00:00:00", {0: "00000010", 1: "01000010", 2: "02000010", 11: "11000010", 23: "23000010", 24: "24000010",
+     25: "00010010", 26: "01010010", 49: "24010010", 50: "00020010", 71: "21020010"}),
+    ("25", "10:00:00:13", {0: "13000010", 1: "14000010", 2: "15000010", 11: "24000010", 12: "00010010", 13: "01010010",
+     23: "11010010", 36: "24010010", 37: "00020010", 38: "01020010", 61: "24020010", 71: "09030010"}),
+    ("25", "23:59:59:03", {0: "03595923", 1: "04595923", 2: "05595923", 11: "14595923", 21: "24595923", 22: "00000024",
+     23: "01000024", 46: "24000024", 47: "00010024", 48: "01010024", 71: "24010024"}),
+    ("30000/1001", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001",
+     29: "29000001", 30: "00010001", 31: "01010001", 59: "29010001", 60: "00020001", 71: "11020001"}),
+    ("30000/1001", "01:00:59:17", {0: "17590001", 1: "18590001", 2: "19590001", 11: "28590001", 12: "29590001",
+     13: "00000101", 14: "01000101", 23: "10000101", 42: "29000101", 43: "00010101", 44: "01010101", 71: "28010101"}),
+    ("30000/1001", "23:59:59:05", {0: "05595923", 1: "06595923", 2: "07595923", 11: "16595923", 23: "28595923",
+     24: "29595923", 25: "00000024", 26: "01000024", 54: "29000024", 55: "00010024", 56: "01010024", 71: "16010024"}),
+    ("30000/1001", "01:00:00;00", {0: "40000001", 1: "41000001", 2: "42000001", 11: "51000001", 23: "63000001",
+     29: "69000001", 30: "40010001", 31: "41010001", 59: "69010001", 60: "40020001", 71: "51020001"}),
+    ("30000/1001", "01:00:59;17", {0: "57590001", 1: "58590001", 2: "59590001", 11: "68590001", 12: "69590001",
+     13: "42000101", 14: "43000101", 23: "52000101", 42: "41010101", 43: "42010101", 44: "43010101", 71: "40020101"}),
+    ("30000/1001", "23:59:59;05", {0: "45595923", 1: "46595923", 2: "47595923", 11: "56595923", 23: "68595923",
+     24: "69595923", 25: "40000024", 26: "41000024", 54: "69000024", 55: "40010024", 56: "41010024", 71: "56010024"}),
+    ("48", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001", 39: "39000001",
+     40: "00000001", 47: "07000001", 48: "00010001", 49: "01010001", 67: "19010001"}),
+    ("48", "10:00:00:31", {0: "31000010", 1: "32000010", 2: "33000010", 8: "39000010", 9: "00000010", 11: "02000010",
+     16: "07000010", 17: "00010010", 18: "01010010", 23: "06010010", 56: "39010010", 57: "00010010", 67: "02020010"}),
+    ("48", "23:59:59:15", {0: "15595923", 1: "16595923", 2: "17595923", 11: "26595923", 23: "38595923", 24: "39595923",
+     25: "00595923", 32: "07595923", 33: "00000024", 34: "01000024", 67: "34000024"}),
+    ("50", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001", 39: "39000001",
+     40: "00000001", 49: "09000001", 50: "00010001", 51: "01010001", 71: "21010001"}),
+    ("50", "10:00:00:33", {0: "33000010", 1: "34000010", 2: "35000010", 6: "39000010", 7: "00000010", 11: "04000010",
+     16: "09000010", 17: "00010010", 18: "01010010", 23: "06010010", 56: "39010010", 57: "00010010", 71: "04020010"}),
+    ("50", "23:59:59:15", {0: "15595923", 1: "16595923", 2: "17595923", 11: "26595923", 23: "38595923", 24: "39595923",
+     25: "00595923", 34: "09595923", 35: "00000024", 36: "01000024", 71: "36000024"}),
+    ("60000/1001", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001",
+     39: "39000001", 40: "00000001", 59: "19000001", 60: "00010001", 61: "01010001", 71: "11010001"}),
+    ("60000/1001", "01:00:59:37", {0: "37590001", 1: "38590001", 2: "39590001", 3: "00590001", 11: "08590001",
+     22: "19590001", 23: "00000101", 24: "01000101", 62: "39000101", 63: "00000101", 71: "08000101"}),
+    ("60000/1001", "23:59:59:25", {0: "25595923", 1: "26595923", 2: "27595923", 11: "36595923", 14: "39595923",
+     15: "00595923", 23: "08595923", 34: "19595923", 35: "00000024", 36: "01000024", 71: "36000024"}),
+    ("60000/1001", "01:00:00;00", {0: "40000001", 1: "41000001", 2: "42000001", 11: "51000001", 23: "63000001",
+     39: "79000001", 40: "40000001", 59: "59000001", 60: "40010001", 61: "41010001", 71: "51010001"}),
+    ("60000/1001", "01:00:59;37", {0: "77590001", 1: "78590001", 2: "79590001", 3: "40590001", 11: "48590001",
+     22: "59590001", 23: "44000101", 24: "45000101", 62: "43000101", 63: "44000101", 71: "52000101"}),
+    ("60000/1001", "23:59:59;25", {0: "65595923", 1: "66595923", 2: "67595923", 11: "76595923", 14: "79595923",
+     15: "40595923", 23: "48595923", 34: "59595923", 35: "40000024", 36: "41000024", 71: "76000024"}),
+    ("60", "01:00:00:00", {0: "00000001", 1: "01000001", 2: "02000001", 11: "11000001", 23: "23000001", 39: "39000001",
+     40: "00000001", 59: "19000001", 60: "00010001", 61: "01010001", 71: "11010001"}),
+    ("60", "10:00:00:41", {0: "01000010", 1: "02000010", 2: "03000010", 11: "12000010", 18: "19000010", 19: "00010010",
+     20: "01010010", 23: "04010010", 58: "39010010", 59: "00010010", 71: "12010010"}),
+    ("60", "23:59:59:25", {0: "25595923", 1: "26595923", 2: "27595923", 11: "36595923", 14: "39595923", 15: "00595923",
+     23: "08595923", 34: "19595923", 35: "00000024", 36: "01000024", 71: "36000024"}),
+)
+
+
+def stamped(data, stamps, start, bits=0x5C):
+    """The same file with Resolve's pack bits, these user stamps and this programme start."""
+    data, packs = bytearray(data), [k for k in klvs(data) if k.key.endswith(SYSTEM_PACK)]
+    assert len(packs) == len(stamps)
+    for pack, stamp in zip(packs, stamps):
+        data[pack.value] = bits
+        data[pack.value + 40:pack.value + 57] = b"\x81" + stamp + bytes(12)
+    clocks = [k for k in klvs(bytes(data)) if k.key.endswith(bytes.fromhex("01011400"))]
+    assert len(clocks) == 2
+    for clock in clocks:
+        struct.pack_into(">Q", data, property_offset(bytes(data), clock, 0x1501), start)
+    return bytes(data)
+
+
+def first_frame(label, base, drop):
+    h, m, s, f = label
+    minutes = 60 * h + m
+    return (minutes * 60 + s) * base + f - (base // 15 * (minutes - minutes // 10) if drop else 0)
+
+
+def clock_resolve():
+    """Resolve's own stamps at each rate, NDF and DF, from a round, an odd and a midnight-crossing start."""
+    for rate, start, recorded in RESOLVE_STAMPS:
+        base, drop = -(-int(rate.split("/")[0]) // int((rate + "/1").split("/")[1])), ";" in start
+        following = labels(start, base, drop)
+        names = [next(following) for _ in range(120)]
+        if (0, 0, 0, 0) in names:  # Resolve counts on to hour 24 instead of starting the day again
+            night = names.index((0, 0, 0, 0))
+            names[night:] = [(h + 24, m, s, f) for h, m, s, f in names[night:]]
+        for frame, stamp in recorded.items():
+            assert counted(names[frame], base, drop).hex() == stamp, (rate, start, frame)
+        count = 24
+        if start.startswith("23"):  # cross midnight halfway
+            skip = night - count // 2
+            names, start = names[skip:], ("%02d:%02d:%02d" + (";" if drop else ":") + "%02d") % names[skip]
+        original = encode("resolve.mxf", count, rate, start).read_bytes()
+        donor = encode("resolve-fix.mxf", 4, rate, start, fix=True)
+        stamps = [counted(name, base, drop) for name in names[:count]]
+        begins = first_frame(names[0], base, drop)
+        text = lambda parts: ("%02d:%02d:%02d" + (";" if drop else ":") + "%02d") % parts
+        master = write("resolve-master.mxf", stamped(original, stamps, begins))
+        # Labels end at midnight. The frames after it are still placed by number.
+        ends = "Master timecode does not cover every displayed frame. The output retains the existing coverage."
+        ends = ends if start.startswith("23") else None
+        usable(master, donor, start, text(names[3]), ends)
+
+        def outcome(why, stamps, start=begins, bits=0x5C, rate_code=None):
+            data = bytearray(stamped(original, stamps, start, bits))
+            if rate_code is not None:
+                for pack in (k for k in klvs(bytes(data)) if k.key.endswith(SYSTEM_PACK)):
+                    data[pack.value + 1] = rate_code
+            path = write("resolve-changed.mxf", data)
+            frames_only(why, path, donor, ANY, text(names[3]))
+        day = base * 86400 - (base // 15 * 1296 if drop else 0)
+        for shift in (1, 2, 12, 40, base, day - 1, day - 40):
+            outcome(DISAGREES, stamps, (begins + shift) % day)
+        if start.startswith("23"):
+            wrapped = [counted((h % 24, m, s, f), base, drop) for h, m, s, f in names[:count]]
+            usable(write("resolve-wrapped.mxf", stamped(original, wrapped, begins)), donor, start, text(names[3]), ends)
+            for at, hour in ((count // 2, 0x25), (count // 2, 0x23), (0, 0x24), (count // 2 - 1, 0x00)):
+                other = [bytearray(stamp) for stamp in stamps]
+                other[at][3] = hour
+                outcome(DISAGREES, other)
+            # A programme that starts the day itself has no hour 24.
+            outcome(DISAGREES, [counted((24, *name[1:]), base, drop) for name in ((0, 0, 0, f) for f in range(count))], 0)
+        for frame in (0, 11, count - 1):
+            later = list(stamps)
+            later[frame] = counted(names[(frame + 1) % count], base, drop)
+            outcome(DISAGREES, later)
+            for byte, bit in ((0, 0x40), *(((1, 0x80), (3, 0x80)) if base in (48, 50, 60) else ())):
+                if (byte, base) in ((1, 50), (3, 48), (3, 60)):
+                    continue  # a flag of another kind at this rate
+                marked = [bytearray(stamp) for stamp in stamps]
+                marked[frame][byte] ^= bit
+                outcome(DISAGREES, marked)
+        if base > 30:
+            for half in (0, 1):  # half in Resolve's form, half in the standard one
+                standard = [smpte(name, base, drop) for name in names[:count]]
+                mixed = [(standard if (frame < 12) == half else stamps)[frame] for frame in range(count)]
+                outcome(DISAGREES, mixed)
+            outcome(AMBIGUOUS, stamps, rate_code=0)
+        outcome(AMBIGUOUS, stamps, rate_code=0x3F)
+        outcome(UNREADABLE, stamps, bits=0x4C)
+        for path in WORK.glob("resolve*.mxf"):
+            path.unlink()
+        print("PASS Resolve timecode", rate, start, flush=True)
+
+
+def clock_readings():
+    """Every start in a second against every start the programme can state there, in both forms and at three lengths.
+
+    The expected outcome comes from listing all clocks whose stamps are these: the standard form decides by itself, and
+    Resolve's form is used only when a single clock could have written it."""
+    for rate, drop in (("48", False), ("50", False), ("60", False), ("60000/1001", True)):
+        base = -(-int(rate.split("/")[0]) // int((rate + "/1").split("/")[1]))
+        second = (0, 1, 0) if drop else (1, 0, 5)  # the first second of a drop-frame minute has no frames 0 to 3
+        lowest, zero = (4 if drop else 0), first_frame((*second, 4 if drop else 0), base, drop)
+
+        def name(number):  # frames counted from the first one of this second
+            h, m, s = second
+            number += lowest
+            return h, m, s + number // base, number % base
+        size = base - lowest
+        for count in (1, 2, 11):
+            original = encode("readings.mxf", count, rate, "01:00:00;00" if drop else "01:00:00:00").read_bytes()
+            forms = {form: {at: tuple(form(name(at + i), base, drop) for i in range(count)) for at in range(size)}
+                     for form in (smpte, counted)}
+            jobs = []
+            for form, starts in forms.items():
+                for true, stamps in starts.items():
+                    others = {at for table in forms.values() for at, value in table.items() if value == stamps}
+                    for stated in range(size):
+                        near = stated == true or (stated - true) in (1, -1, 2, 40, -40, true + lowest) or not (stated * 7 + true) % 11
+                        if near:
+                            good = forms[smpte][stated] == stamps or (forms[counted][stated] == stamps and others == {stated})
+                            jobs.append((form is counted, true, stated, stamps, good))
+            assert any(job[4] for job in jobs if job[0]) and (count > 1 or any(not job[4] and job[1] == job[2] for job in jobs if job[0]))
+
+            def check(job):
+                plain, true, stated, stamps, good = job
+                path = WORK / f"readings-{int(plain)}-{true}-{stated}.mxf"
+                path.write_bytes(stamped(original, stamps, zero + stated))
+                try:
+                    seen = json.loads(ok(CLI, "--json", "inspect", path))["result"]
+                finally:
+                    path.unlink()
+                return None if ("master_timecode_warning" not in seen) == good else (rate, count, *job[:3], good)
+            with ThreadPoolExecutor(6) as pool:
+                wrong = [line for line in pool.map(check, jobs) if line]
+            assert not wrong, (len(wrong), wrong[:8])
+            (WORK / "readings.mxf").unlink()
+            print(f"PASS {len(jobs)} readings of {count} stamps at {rate}", flush=True)
+
+
 def clock_sound():
     """Sound placed by the Broadcast WAVE time reference also relies on the programme clock."""
     def without_type(data):
@@ -1067,6 +1274,7 @@ GROUPS = {
     "2997ndf": lambda: positive("30000/1001", "00:00:59:25", ("00:01:00:00", 5)),
     "negatives": negatives, "forged": forged, "trace": trace, "long": long, "agent": agent,
     "clock-coverage": clock_coverage, "clock-offset": clock_offset, "clock-flags": clock_flags, "clock-sound": clock_sound,
+    "clock-resolve": clock_resolve, "clock-readings": clock_readings,
     "clock-25": lambda: clock_table("25", "01:00:00:00", "01:00:00:03"),
     "clock-48": lambda: clock_table("48", "01:00:00:00", "01:00:00:03"),
     "clock-50": lambda: clock_table("50", "01:00:00:00", "01:00:00:03"),
