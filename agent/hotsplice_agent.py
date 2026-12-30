@@ -3,7 +3,6 @@
 """Hot/Splice companion CLI and local MCP stdio transport."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import json
 from pathlib import Path
 import re
 import sqlite3
@@ -21,7 +20,8 @@ sys.dont_write_bytecode = True
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from workflow import INSPECT_TIMEOUT, APPROVAL_LIMIT, Refusal, Workflow, encode, show_metadata, shown_path, visible
+from workflow import (INSPECT_TIMEOUT, APPROVAL_LIMIT, DuplicateJSONField, Refusal, Workflow,
+                      encode, load_json, show_metadata, shown_path, visible)
 
 TEXT = {"type": "string", "minLength": 1, "maxLength": 4096}
 FRAME = {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}
@@ -196,7 +196,10 @@ def serve(connection):
             error(None, -32700, "Request exceeds the transport limit.")
             continue
         try:
-            message = json.loads(line.decode("utf-8"))
+            message = load_json(line.decode("utf-8"))
+        except DuplicateJSONField as exc:
+            error(None, -32700, str(exc))
+            continue
         except (ValueError, RecursionError):
             error(None, -32700, "Invalid JSON.")
             continue

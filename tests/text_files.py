@@ -70,6 +70,13 @@ for name, data in {"odd": b"\xff\xfe" + wide + b"\n", "surrogate": b"\xff\xfe" +
                    "long": b"\xff\xfe" + (plan + " " * 65536).encode("utf-16-le")}.items():
     refused("bad-" + name, data, "apply")
 
+duplicate_plan = work / "duplicate-plan.json"
+duplicate_plan.write_text(plan.replace('"first":2', r'"first":2,"\u0066irst":2', 1), encoding="utf-8")
+for operation in ("apply", "verify"):
+    result = call("--json", operation, duplicate_plan, work / "duplicate-plan.mov", code=3)
+    assert "duplicate JSON field 'first'" in json.loads(result.stdout)["message"]
+assert not (work / "duplicate-plan.mov").exists()
+
 fixes = json.dumps([{"kind": "picture", "donor": str(donor), "first": first, "end": first + 1, "donor_first": 0}
                     for first in (2, 5)], ensure_ascii=False)
 batch = json.dumps([{"master": str(master), "patch": str(donor), "at": "2", "output": "OUTPUT"}], ensure_ascii=False)
@@ -86,6 +93,19 @@ for name, data in encodings(fixes):
     assert output.exists(), name
 refused("bad-fixes", b"\xff\xfe" + fixes.encode("utf-16-le") + b"]", "splice-many")
 refused("bad-batch", b"\xff\xfe" + batch.encode("utf-16-le") + b"\x00\xdc", "batch")
+
+# Validate the whole batch before running even the first, unambiguous job.
+for name, key in (("literal", '"at"'), ("escaped", r'"\u0061t"')):
+    before, after = (work / f"duplicate-{name}-{part}.mov" for part in ("first", "second"))
+    first = batch[1:-1].replace('"OUTPUT"', json.dumps(str(before)))
+    second = first.replace(json.dumps(str(before)), json.dumps(str(after)))
+    duplicate = second.replace('"at": "2"', f'"at": "2", {key}: "5"')
+    path = work / f"duplicate-{name}.json"
+    text = f"[{first}, {duplicate}]"
+    path.write_bytes(text.encode() if name == "literal" else b"\xff\xfe" + text.encode("utf-16-le"))
+    result = call("--json", "batch", path, code=2)
+    assert "duplicate JSON field" in json.loads(result.stdout)["message"]
+    assert not before.exists() and not after.exists()
 
 if os.name == "nt":
     # The commands in the guides, typed in each shell.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "approval.hpp"
+#include "../../src/json_input.hpp"
 
 #include <json-c/json.h>
 
@@ -25,7 +26,7 @@ constexpr std::size_t input_limit = 8 * 1024 * 1024;
 
 Json parse(std::string_view text) {
     const std::unique_ptr<json_tokener, decltype(&json_tokener_free)> parser(json_tokener_new_ex(32), json_tokener_free);
-    if (!parser || text.empty() || text.size() > input_limit) invalid();
+    if (!parser || text.empty() || text.size() > input_limit || !patch::check_json_keys(text, 32)) invalid();
     json_tokener_set_flags(parser.get(), JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
     Json object(json_tokener_parse_ex(parser.get(), text.data(), static_cast<int>(text.size())), json_object_put);
     if (json_tokener_get_error(parser.get()) != json_tokener_success
@@ -310,6 +311,9 @@ int main(int argc, char** argv) {
         return 0;
     } catch (const approval::OperationError& error) {
         return error.status;
+    } catch (const patch::JsonKeyError& error) {
+        std::cerr << error.what() << '\n';
+        return approval::unavailable;
     } catch (const std::exception&) {
         return approval::unavailable;
     }

@@ -545,6 +545,145 @@ def long():
         print(f"PASS cancelled phase {phase} in {time.monotonic() - started:.3f} s, nothing left behind", flush=True)
 
 
+def clock_conflict():
+    output = WORK / "refused.mxf"
+    for rate, start, label in (("50", "01:00:00:00", "01:00:00:03"),
+                               ("48", "01:00:00:00", "01:00:00:03"),
+                               ("48000/1001", "01:00:00:00", "01:00:00:03"),
+                               ("60", "01:00:00:00", "01:00:00:03"),
+                               ("60000/1001", "00:00:59;59", "00:01:00;06")):
+        name = rate.replace("/", "-")
+        master = encode(f"{name}.mxf", 4, rate, start)
+        donor = encode(f"{name}-fix.mxf", 4, rate, start, fix=True)
+        assert json.loads(ok(CLI, "--json", "tc", master, label))["result"]["frame"] == 3
+        original = master.read_bytes()
+        data = bytearray(original)
+        clocks = [k for k in klvs(original) if k.key.endswith(bytes.fromhex("01011400"))]
+        assert len(clocks) == 2
+        for clock in clocks:
+            at = property_offset(original, clock, 0x1501)
+            struct.pack_into(">Q", data, at, struct.unpack_from(">Q", data, at)[0] + 2)
+        conflict = write(f"{name}-conflict.mxf", data)
+        why = "system item timecode disagrees with the programme"
+        refused(why, "splice", "-i", conflict, "-patch", donor, "--in", label, "--duration", "1f",
+                "--full-decode", output, status=3, output=output)
+        refused(why, "tc", conflict, label, status=3)
+        refused(why, "splice", "-i", donor, "-patch", conflict, "--in", start, "--duration", "1f",
+                "--source-in", label, output, status=3, output=output)
+        assert conflict.read_bytes() == data and master.read_bytes() == original
+
+        # Flip only the high-rate field mark in the last system item.
+        system = entry(original, "04010100", last=True)
+        at = system.value + (44 if rate == "50" else 42)
+        bad_field = write(f"{name}-field.mxf", change(original, at, bytes([original[at] ^ 0x80])))
+        refused(why, "tc", bad_field, label, status=3)
+        print("PASS high-rate timecode", rate, flush=True)
+
+    for rate in ("100", "120"):
+        master = encode(f"{rate}.mxf", 4, rate, "01:00:00:00", codec="prores_ks", profile="3", pixel="yuv422p10le")
+        refused("system item timecode cannot be checked against the programme", "tc", master, "01:00:00:003", status=3)
+
+
+def remove_system_timestamps(data):
+    for item in klvs(data):
+        if item.key.endswith(bytes.fromhex("04010100")) and item.end - item.value == 57:
+            assert data[item.value + 40] == 0x81
+            data[item.value] &= ~0x10
+            data[item.value + 40:item.end] = bytes(17)
+
+
+def clock_coverage():
+    for rate, start, covered, uncovered in (("25", "01:00:00:00", "01:00:00:01", "01:00:00:03"),
+                                              ("30000/1001", "00:00:59;29", "00:01:00;02", "00:01:00;04")):
+        name = rate.replace("/", "-")
+        master = encode(f"{name}.mxf", 4, rate, start)
+        donor = encode(f"{name}-fix.mxf", 4, rate, start, fix=True)
+        data = bytearray(master.read_bytes())
+        items = list(klvs(data))
+        for index, item in enumerate(items):
+            if item.key.endswith(bytes.fromhex("01011400")):
+                seq = items[index - 1]
+                assert seq.key.endswith(bytes.fromhex("01010f00"))
+                for segment in (seq, item):
+                    struct.pack_into(">Q", data, property_offset(data, segment, 0x0202), 2)
+        stamped = write(f"{name}-short-with-stamps.mxf", data)
+        remove_system_timestamps(data)
+        short = write(f"{name}-short.mxf", data)
+        output = WORK / "refused.mxf"
+        why = "linked timecode does not cover this label"
+        assert json.loads(ok(CLI, "--json", "tc", short, covered))["result"]["frame"] == 1
+        refused(why, "splice", "-i", short, "-patch", donor, "--in", uncovered, "--duration", "1f",
+                "--full-decode", output, output=output)
+        refused(why, "tc", short, uncovered)
+        refused(why, "tc", stamped, uncovered)
+        refused(why, "splice", "-i", donor, "-patch", short, "--in", start, "--duration", "1f",
+                "--source-in", uncovered, output, output=output)
+        refused("slate offset moves this label outside the linked timecode",
+                "tc", short, covered, "--slate-offset", 1)
+        ok(CLI, "splice", "-i", short, "-patch", donor, "--in", "3", "--duration", "1f", output)
+        assert output.read_bytes() == expected_bytes(short, donor, 3, 4, 0)
+        assert short.read_bytes() == data
+        output.unlink()
+        print("PASS bounded timecode", rate, flush=True)
+
+
+def clock_offset():
+    original = encode("unmodified.mxf", 4)
+    data = bytearray(original.read_bytes())
+
+    def field(tag, value):
+        return struct.pack(">HH", tag, len(value)) + value
+
+    def klv(key, value):
+        assert len(value) < 128
+        return key + bytes([len(value)]) + value
+
+    def references(*ids):
+        return struct.pack(">II", len(ids), 16) + b"".join(ids)
+
+    items = list(klvs(data))
+    material = entry(data, "01013600")
+    content = entry(data, "01011800")
+    file_package = entry(data, "01013700")
+    file_picture = entry(data, "01011100", last=True)
+    tape_id, tape_umid = b"\xfd" * 16, b"\xfd" * 32
+    source_clock = property_offset(data, file_package, 0x4403) + 8
+    tape = klv(file_package.key, field(0x3C0A, tape_id) + field(0x4401, tape_umid) +
+               field(0x4403, references(data[source_clock:source_clock + 16])))
+    # Start one frame into a two-frame tape clock. Only the first displayed picture has a label.
+    clock = entry(data, "01011400", last=True)
+    seq = items[items.index(clock) - 1]
+    assert seq.key.endswith(bytes.fromhex("01010f00"))
+    for component in (seq, clock):
+        struct.pack_into(">Q", data, property_offset(data, component, 0x0202), 2)
+    clip = property_offset(data, file_picture, 0x1101)
+    data[clip:clip + 32] = tape_umid
+    struct.pack_into(">I", data, property_offset(data, file_picture, 0x1102), 1)
+    struct.pack_into(">Q", data, property_offset(data, file_picture, 0x1201), 1)
+    remove_system_timestamps(data)
+
+    # Add the tape package in header fill and move the programme to its picture track alone.
+    material_tracks = property_offset(data, material, 0x4403)
+    material_body = data[material.value:material_tracks - 4] + field(
+        0x4403, references(data[material_tracks + 24:material_tracks + 40]))
+    packages = property_offset(data, content, 0x1901)
+    content_body = (data[content.value:packages - 4] +
+                    field(0x1901, references(data[packages + 8:packages + 24],
+                                             data[packages + 24:packages + 40], tape_id)) +
+                    data[packages + 40:content.end])
+    area = klv(content.key, content_body) + klv(material.key, material_body)
+    fill = next(item for item in items if item.start > material.start and item.key == items[1].key)
+    assert content.end == material.start and fill.end - fill.start >= len(tape) + 17
+    replacement = area + data[material.end:fill.start] + tape
+    replacement += klv(fill.key, bytes(fill.end - content.start - len(replacement) - 17))
+    assert len(replacement) == fill.end - content.start
+    data[content.start:fill.end] = replacement
+
+    master = write("tape-offset.mxf", data)
+    assert json.loads(ok(CLI, "--json", "tc", master, "01:00:00:01"))["result"]["frame"] == 0
+    refused("linked timecode does not cover this label", "tc", master, "01:00:00:02")
+
+
 GROUPS = {
     "24": lambda: positive("24", "01:00:00:00", ("01:00:00:03", 3)),
     "23976": lambda: positive("24000/1001", "09:59:59:20", ("10:00:00:00", 4)),
@@ -552,6 +691,7 @@ GROUPS = {
     "2997df": lambda: positive("30000/1001", "00:00:59;25", ("00:01:00;02", 5)),
     "2997ndf": lambda: positive("30000/1001", "00:00:59:25", ("00:01:00:00", 5)),
     "negatives": negatives, "forged": forged, "trace": trace, "long": long, "agent": agent,
+    "clock-conflict": clock_conflict, "clock-coverage": clock_coverage, "clock-offset": clock_offset,
     "fuzz-1": lambda: fuzz(1), "fuzz-2": lambda: fuzz(2), "fuzz-3": lambda: fuzz(3), "fuzz-4": lambda: fuzz(4),
 }
 if __name__ == "__main__":

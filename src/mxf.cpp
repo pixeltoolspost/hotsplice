@@ -11,6 +11,10 @@
 #include <span>
 #include <utility>
 
+extern "C" {
+#include <libavutil/timecode.h>
+}
+
 namespace patch::mxf {
 namespace {
 using View = std::span<const uint8_t>;
@@ -981,18 +985,20 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
 
 // The offset is where the file starts on a source tape's clock.
 void read_clock(const std::vector<TimelineTrack>& material,Rate edit_rate,uint64_t frames,uint64_t offset,Document& out) {
-    const Fields* clock=nullptr;
+    const TimelineTrack* clock=nullptr;
     for (const auto& track:material) {
         if (track.data!=Data::Timecode) continue;
         // More than one programme clock, or one with breaks, cannot name a frame.
         if (clock || !track.component || track.component->kind!=0x14) { out.ambiguous_clock=true; continue; }
         if (!same_rate(track.edit_rate,edit_rate) || track.origin) { out.ambiguous_clock=true; continue; }
-        clock=&track.component->fields;
+        clock=&track;
     }
     if (!clock || out.ambiguous_clock) return;
-    const auto first=integer(*clock,0x1501,8),base=integer(*clock,0x1502,2),drop=integer(*clock,0x1503,1);
+    const auto& fields=clock->component->fields;
+    const auto first=integer(fields,0x1501,8),base=integer(fields,0x1502,2),drop=integer(fields,0x1503,1);
     const auto nominal=(uint64_t(edit_rate[0])+edit_rate[1]/2)/edit_rate[1];
-    require(drop<=1 && base && base<=120 && (!drop || (base%30==0 && edit_rate[0]%30000==0 && edit_rate[1]==1001)),
+    require(drop<=1 && base && base<=120 &&
+            (!drop || (base%30==0 && same_rate(edit_rate,{uint32_t(base)*1000,1001}))),
             "Invalid MXF timecode base or drop flag.");
     const auto day=base*86400-(drop ? base/15*1296 : 0);
     require(first<day,"MXF start timecode exceeds one day.");
@@ -1003,22 +1009,25 @@ void read_clock(const std::vector<TimelineTrack>& material,Rate edit_rate,uint64
     track.delta=track.timecode_delta=edit_rate[1];
     track.nominal_fps=uint8_t(base);
     track.drop_frame=drop!=0;
-    track.samples=uint32_t(frames);
-    track.duration=track.display_duration=frames*edit_rate[1];
+    // Missing and negative lengths cannot establish coverage. A tape reference
+    // starts inside the tape's timecode component and only its remainder applies.
+    const auto coverage=clock->duration<=INT64_MAX && offset<clock->duration
+        ? std::min(frames,clock->duration-offset) : 0;
+    track.samples=uint32_t(coverage);
+    track.duration=track.display_duration=coverage*edit_rate[1];
     track.codec="tmcd";
     const auto start=first+offset;
     out.timecode=uint32_t(start);
-    out.timecode_frames=std::min<uint64_t>(frames,day-start);
+    out.timecode_frames=std::min(coverage,day-start);
 }
-
-uint32_t bcd(uint32_t value) { return ((value/10)<<4)|(value%10); }
 
 // CP system items repeat a clock and the package identity in every edit unit.
 void check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,const Document& out) {
     const auto& clock=out.clock;
     if (!out.elements.empty() && !system_item(out.elements.front())) return;
     const uint32_t base=clock.nominal_fps;
-    const uint64_t day=base*86400ull-(clock.drop_frame ? 2592 : 0);
+    const uint32_t skipped=clock.drop_frame ? base/15 : 0;
+    const uint64_t day=base*86400ull-skipped*1296;
     uint32_t first_count=0;
     for (size_t i=0;i<out.packages.size();++i) {
         callbacks.check();
@@ -1029,15 +1038,22 @@ void check_system_items(const File& file,const Callbacks& callbacks,const Scan& 
             const auto count=uint32_t(number(item,5,2));
             if (!i) first_count=count;
             require(count==((first_count+i)&0xffff),"MXF system item continuity count disagrees.");
-            if (base && base<=30 && item[40]==0x81) {
+            if (i<clock.samples && item[40]==0x81) {
+                // ST 12-1 encodes a frame pair plus a field mark at 48, 50
+                // and 60 nominal fps. A 12M stamp cannot prove a label at
+                // higher rates, which need a different representation.
+                require(base<=30 || base==48 || base==50 || base==60,
+                        "MXF system item timecode cannot be checked against the programme at this frame rate.");
                 auto frame=(out.timecode+i)%day;
-                if (clock.drop_frame) {
-                    const auto remainder=frame%17982;
-                    frame+=18*(frame/17982)+(remainder>=2 ? 2*((remainder-2)/1798) : 0);
+                if (skipped) {
+                    const auto block=base*600-9*skipped;
+                    const auto remainder=frame%block;
+                    frame+=9*skipped*(frame/block);
+                    if (remainder>=skipped) frame+=skipped*((remainder-skipped)/(base*60-skipped));
                 }
-                const auto expected=(bcd(uint32_t(frame%base))<<24) | (clock.drop_frame ? 0x40000000 : 0) |
-                                    (bcd(uint32_t(frame/base%60))<<16) | (bcd(uint32_t(frame/(base*60)%60))<<8) |
-                                    bcd(uint32_t(frame/(base*3600)));
+                const auto seconds=frame/base;
+                const auto expected=av_timecode_get_smpte({int(clock.scale),int(clock.delta)},clock.drop_frame,
+                    int(seconds/3600),int(seconds/60%60),int(seconds%60),int(frame%base));
                 require(number(item,41,4)==expected,"MXF system item timecode disagrees with the programme.");
             }
         }
@@ -1223,13 +1239,13 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
     if (!out.clip_wrapped) read_sounds(scan,graph,root,programme,stored,source_umid,edit_rate,out);
     read_clock(programme,edit_rate,frames,0,out);
     // Atom files often keep their clock on the tape package that the file package starts within.
-    if (!out.ambiguous_clock && !out.clock.samples && file_picture->component->kind==0x11) {
+    if (!out.ambiguous_clock && !out.clock.nominal_fps && file_picture->component->kind==0x11) {
         const auto& origin=file_picture->component->fields;
         const auto umid=field(origin,0x1101,32);
         const auto tape=umids.find(Bytes(umid.begin(),umid.end()));
         if (tape!=umids.end() && tape->second!=source && tape->second!=material) {
             read_clock(timeline(graph,*tape->second),edit_rate,frames,integer(origin,0x1201,8),out);
-            out.source_clock=out.clock.samples!=0;
+            out.source_clock=out.clock.nominal_fps!=0;
         }
     }
     check_system_items(file,callbacks,scan,source_umid,out);

@@ -213,6 +213,23 @@ class Refusal(Exception):
         return {**(self.detail or {}), "code": self.code, "message": str(self)}
 
 
+class DuplicateJSONField(ValueError):
+    pass
+
+
+def unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise DuplicateJSONField(f"Remove the duplicate JSON field {ascii(key[:80])}.")
+        fields[key] = value
+    return fields
+
+
+def load_json(data):
+    return json.loads(data, object_pairs_hook=unique_fields)
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
@@ -457,7 +474,7 @@ class Workflow:
             elif scope != row["scope"]:
                 # A remounted drive can come back with new file IDs. Keep the job history and drop every
                 # approval, since each one was given for the folder as it was then.
-                if json.loads(row["scope"])[0] == json.loads(scope)[0]:
+                if load_json(row["scope"])[0] == load_json(scope)[0]:
                     db.execute("UPDATE plans SET state='revoked' WHERE state IN ('pending','approved')")
                     db.execute("UPDATE workspace SET scope=?", (scope,))
                     return
@@ -554,7 +571,7 @@ class Workflow:
             def read_progress():
                 while line := child.stderr.readline(4096):
                     try:
-                        event = json.loads(line)
+                        event = load_json(line)
                         if isinstance(event, dict) and event.get("event") == "progress":
                             latest[:] = [event]
                     except (ValueError, UnicodeError):
@@ -591,7 +608,7 @@ class Workflow:
             try:
                 if not result or len(result[0]) > MAX_REPLY:
                     raise ValueError
-                data = json.loads(result[0])
+                data = load_json(result[0])
                 if (type(data) is not dict or data.get("version") != 1
                         or type(data.get("status")) is not int or (child.returncode == 0) != (data["status"] == 0)):
                     raise ValueError
@@ -665,7 +682,7 @@ class Workflow:
             raise Refusal("plan_changed", "The CLI changed during planning. Create a fresh plan.")
         if self.path(destination, output=True) != target or identity(target.parent) != parent:
             raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
-        if encode(json.loads(native["plan_text"])) != encode(planned):
+        if encode(load_json(native["plan_text"])) != encode(planned):
             raise Refusal("cli_plan_schema", "The saved CLI plan disagrees with the returned plan. Run doctor.")
         fields = {"master": str(m), "donor": str(d), "destination": str(target), "parent": parent,
                   "first": first, "end": end, "donor_first": donor_first, "channels": "retain_all_master",
@@ -681,19 +698,13 @@ class Workflow:
         parent = identity(target.parent)
         cli_digest = self.binary_digest()
 
-        def unique_fields(pairs):
-            fields = dict(pairs)
-            if len(fields) != len(pairs):
-                raise ValueError
-            return fields
-
         try:
             with manifest.open("rb") as stream:
                 raw = stream.read(2 * 65536 + 3)
             text = recipe_text(raw) if len(raw) <= 2 * 65536 + 2 else ""
             if not 0 < len(text.encode("utf-8")) <= 65536:
                 raise ValueError
-            edits = json.loads(text, object_pairs_hook=unique_fields)
+            edits = load_json(text)
             if not isinstance(edits, list) or not 2 <= len(edits) <= 32:
                 raise ValueError
             for edit in edits:
@@ -703,6 +714,8 @@ class Workflow:
             recipe = encode(edits).encode("utf-8")
             if len(recipe) > 65536:
                 raise ValueError
+        except DuplicateJSONField as exc:
+            raise Refusal("invalid_fix_list", str(exc)) from exc
         except (ValueError, RecursionError) as exc:
             raise Refusal("invalid_fix_list", "Use a JSON array of 2 to 32 fixes with donor paths inside the workspace.") from exc
         native = self.native(["_plan-many-stdin", m], watch, timeout=86_400, input_data=recipe)
@@ -723,7 +736,7 @@ class Workflow:
     @staticmethod
     def multi_plan(body):
         try:
-            native = json.loads(body["native"]["plan_text"])
+            native = load_json(body["native"]["plan_text"])
             def source(info, expected):
                 return Path(info["path"]) == Path(expected) and re.fullmatch(r"[0-9a-f]{64}", info["sha256"])
 
@@ -809,7 +822,7 @@ class Workflow:
         if digest(row["body"]) != row["digest"]:
             raise Refusal("plan_changed", "The saved plan changed. Create a fresh plan.")
         try:
-            body = json.loads(row["body"])
+            body = load_json(row["body"])
             types = {"master": str, "destination": str, "parent": list, "full_decode": bool,
                      "native": dict, "cli": str, "cli_sha256": str}
             if "donors" in body:
@@ -853,7 +866,7 @@ class Workflow:
             return encode({"purpose": "HotSplice multi-fix approval v1", "plan_id": row["id"],
                            "state": str(self.state), "approved": stamp, "body": row["body"]})
         try:
-            native = json.loads(body["native"]["plan_text"])
+            native = load_json(body["native"]["plan_text"])
             if (native["pcm_copy"] != "master" or body["channels"] != "retain_all_master"
                     or any(type(native[key]) is not int or native[key] != body[key]
                            for key in ("first", "end", "donor_first"))
@@ -897,7 +910,7 @@ class Workflow:
             self.path(name)
         if identity(self.path(body["destination"], output=True).parent) != body["parent"]:
             raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
-        show_metadata(json.loads(body["native"]["plan_text"]))
+        show_metadata(load_json(body["native"]["plan_text"]))
         if self.approval:
             if "donors" in body:
                 self.show_multi_preview(body)
@@ -1082,7 +1095,7 @@ class Workflow:
         if not row["publication"]:
             return False
         try:
-            record = json.loads(row["publication"])
+            record = load_json(row["publication"])
             target = self.path(record["destination"])
             info = target.stat()
             if ([info.st_dev, info.st_ino] != record["identity"]
@@ -1125,7 +1138,7 @@ class Workflow:
             result = {"job_id": job, "operation": row["kind"], "state": row["state"]}
             for field in ("progress", "result", "error"):
                 if row[field] is not None:
-                    result[field] = json.loads(row[field])
+                    result[field] = load_json(row[field])
         return result
 
     def failure(self, job, error):
@@ -1174,7 +1187,7 @@ class Workflow:
                     return
                 kind = row["kind"]
                 if kind == "plan":
-                    body = json.loads(row["request"])
+                    body = load_json(row["request"])
                 else:
                     plan, body = self.get_plan(db, row["plan"], verify=kind == "verify")
                     if kind == "apply" and self.approval:

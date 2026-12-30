@@ -16,7 +16,9 @@ import zipfile
 
 from generate_formats import DESCRIPTION, FORMATS, formatted
 from managed_approval import ApprovalFailure
-from workflow import APPROVAL_LIMIT, ENTRY, INSPECT_TIMEOUT, Refusal, Workflow, digest, encode, external_executable, find_executable, shell_command, shown_path, unsafe
+from workflow import (APPROVAL_LIMIT, ENTRY, INSPECT_TIMEOUT, DuplicateJSONField, Refusal, Workflow, digest,
+                      encode, external_executable, find_executable, load_json, shell_command, shown_path,
+                      unique_fields, unsafe)
 
 CONFIGS = {
     "claude": (".mcp.json", "mcpServers"),
@@ -87,21 +89,17 @@ def data_at(path):
 
 
 def dictionary(data, path):
-    def pairs(items):
-        result = dict(items)
-        if len(result) != len(items):
-            raise ValueError("duplicate setting")
-        return result
-
     def nonfinite(value):
         raise ValueError("non-finite setting")
 
     try:
-        config = json.loads(data, object_pairs_hook=pairs, parse_constant=nonfinite) if data else {}
+        config = json.loads(data, object_pairs_hook=unique_fields, parse_constant=nonfinite) if data else {}
         if not isinstance(config, dict):
             raise ValueError
         return config
-    except (ValueError, UnicodeError) as exc:
+    except DuplicateJSONField as exc:
+        raise Refusal("config_format", f"Check {path.name}. {exc}") from exc
+    except (ValueError, RecursionError) as exc:
         raise Refusal("config_format", f"{path.name} must contain a JSON object. Use a clean workspace for setup.") from exc
 
 
@@ -435,7 +433,7 @@ def uninstall(workflow, options):
 
 def load_manifest(raw):
     try:
-        entries = json.loads(raw)
+        entries = load_json(raw)
         if not isinstance(entries, list) or len(entries) > 32:
             raise ValueError
         for entry in entries:
@@ -451,7 +449,9 @@ def load_manifest(raw):
                 if entry.get("original") is not None:
                     base64.b64decode(entry["original"], validate=True)
         return entries
-    except (KeyError, TypeError, ValueError) as exc:
+    except DuplicateJSONField as exc:
+        raise Refusal("setup_record_damaged", f"Check setup.json. {exc}") from exc
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise Refusal("setup_record_damaged", "Move setup.json aside in the private state folder. Review existing client entries before setting up again.") from exc
 
 
@@ -534,7 +534,7 @@ def bundle(workflow, options):
                       ("hotsplice_agent.py", "workflow.py", "managed_approval.py", "desktop_launch.sh")})
     else:
         source = FORMATS / "gemini-extension"
-        manifest = json.loads((source / "gemini-extension.json.in").read_bytes())
+        manifest = load_json((source / "gemini-extension.json.in").read_bytes())
         manifest.update(version=options.version, mcpServers={"hotsplice": cfg_entry(workflow, "gemini")})
         files = {"hotsplice/gemini-extension.json": formatted(manifest),
                  "hotsplice/GEMINI.md": (source / "GEMINI.md").read_bytes()}

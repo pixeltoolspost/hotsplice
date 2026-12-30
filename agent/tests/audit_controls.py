@@ -337,6 +337,21 @@ class AuditControls(unittest.TestCase):
                                 text=True, capture_output=True, timeout=5, check=True)
         self.assertEqual([json.loads(line)["id"] for line in result.stdout.splitlines()], [1, 2])
 
+    def test_stdio_refuses_duplicate_fields(self):
+        ping = encode({"jsonrpc": "2.0", "id": 3, "method": "ping"})
+        duplicate_id = '{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}'
+        duplicate_argument = (r'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":'
+                              r'{"name":"timecode","arguments":{"label":"01:00:00:00","l\u0061bel":"01:00:00:03"}}}')
+        result = subprocess.run([*self.workflow.command(), "serve"],
+                                input="\n".join((duplicate_id, duplicate_argument, ping)) + "\n",
+                                text=True, capture_output=True, timeout=10, check=True)
+        first, second, last = map(json.loads, result.stdout.splitlines())
+        for response, field in ((first, "id"), (second, "label")):
+            self.assertIsNone(response["id"])
+            self.assertEqual(response["error"]["code"], -32700)
+            self.assertIn(f"duplicate JSON field '{field}'", response["error"]["message"])
+        self.assertEqual(last, {"jsonrpc": "2.0", "id": 3, "result": {}})
+
     def test_damaged_manifest(self):
         from setup_agents import load_manifest
 

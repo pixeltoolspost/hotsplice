@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "engine.hpp"
+#include "json_input.hpp"
 #include "internal.hpp"
 #include "mxf.hpp"
 #ifdef HOTSPLICE_MXF_WRITE
@@ -945,6 +946,7 @@ void trim_plan(std::string& text) {
 
 Json parse_json(const std::string& text,json_type type) {
     require(!text.empty() && text.size()<=65536 && text.find('\0')==text.npos,"invalid JSON input size or NUL");
+    require(check_json_keys(text,16),"invalid JSON input");
     auto parser=std::unique_ptr<json_tokener,decltype(&json_tokener_free)>(
         json_tokener_new_ex(16),json_tokener_free);
     require(bool(parser),"JSON parser allocation failed");
@@ -953,29 +955,6 @@ Json parse_json(const std::string& text,json_type type) {
     require(parsed && json_tokener_get_error(parser.get())==json_tokener_success &&
             json_object_is_type(parsed.get(),type),"invalid JSON input");
     return parsed;
-}
-
-void check_fix_list_keys(std::string_view text) {
-    // json-c accepts repeated object keys. Reject them in the editable list so
-    // an accidental second range or route cannot replace one chosen earlier.
-    std::vector<std::set<std::string>> keys;
-    for (size_t i=0;i<text.size();++i) {
-        if (text[i]=='{') keys.emplace_back();
-        else if (text[i]=='}') keys.pop_back();
-        else if (text[i]=='"') {
-            const auto first=i++;
-            while (text[i]!='"') {
-                if (text[i]=='\\') ++i;
-                ++i;
-            }
-            const auto next=text.find_first_not_of(" \r\n\t",i+1);
-            if (next==text.npos || text[next]!=':') continue;
-            auto key=parse_json(std::string(text.substr(first,i-first+1)),json_type_string);
-            const std::string decoded(json_object_get_string(key.get()),size_t(json_object_get_string_len(key.get())));
-            require(decoded.find('\0')==decoded.npos && keys.back().insert(decoded).second,
-                    "A fix list object has a duplicate or invalid field name.");
-        }
-    }
 }
 
 // Windows prints a plan with its non-ASCII characters escaped. Accept exactly that form or the original.
@@ -2435,7 +2414,6 @@ Report plan_many(const std::string& master,const std::string& fixes,bool fixes_a
     if (!fixes_are_text) recipe.emplace(fixes);
     const auto text=recipe ? read_recipe(*recipe) : fixes;
     auto list=parse_json(text,json_type_array);
-    check_fix_list_keys(text);
     ManyInputs input(master,list.get(),false,callbacks);
     if (recipe) recipe->unchanged();
     if (output) {

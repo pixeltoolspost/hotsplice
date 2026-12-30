@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "engine.hpp"
 #include "internal.hpp"
+#include "json_input.hpp"
 #include <json-c/json.h>
 #include <charconv>
 #include <cstddef>
@@ -154,6 +155,11 @@ Json parse_list(const char* path) {
     file.unchanged();
     auto bytes=patch::platform::decode_text({raw.begin(),raw.end()});
     if (bytes.empty() || bytes.size()>limit) invalid("batch list must be between 1 byte and 1 MiB");
+    try {
+        if (!patch::check_json_keys(bytes,8)) invalid("batch list must be a nonempty JSON array");
+    } catch (const patch::JsonKeyError& error) {
+        invalid(error.what());
+    }
     bytes.push_back(0);
     auto parser=std::unique_ptr<json_tokener,decltype(&json_tokener_free)>(
         json_tokener_new_ex(8),json_tokener_free);
