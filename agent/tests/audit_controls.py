@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import time
 import subprocess
 import sys
@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hotsplice_agent
 from workflow import Refusal, Workflow, valid_plan_format, digest, encode, identity, paste_command, recipe_text, shown_path, windows_paste_command, worker_lock
 
 BINARY = Path(sys.argv.pop(1)).resolve()
@@ -468,6 +469,26 @@ class AuditControls(unittest.TestCase):
         self.assertIn("sandbox", docs[:900].lower())
         self.assertIn("sandbox", skill[:900].lower())
         self.assertNotIn("approve PLAN_ID", skill)
+
+    def test_plain_text_shows_timecode_warning(self):
+        warning = "The MXF holds two timecodes and they disagree. Use a zero-based frame."
+        media = {"picture": {"codec": "DNxHR HQ", "container": "MXF OP1a", "rate_numerator": 50, "rate_denominator": 1,
+                             "width": 1920, "height": 1080}, "frames": 4, "start_timecode": "01:00:00:02"}
+        plan = {"plan_id": "p", "message": "Ready to review.", "native": {"result": {}}}
+
+        def shown(data, name):
+            with redirect_stdout(io.StringIO()) as out:
+                hotsplice_agent.display(data, name)
+            return out.getvalue().splitlines()
+        self.assertFalse([line for line in shown({"result": media}, "describe") + shown(plan, "plan") if "Warning" in line])
+        media["master_timecode_warning"] = plan["native"]["result"]["master_timecode_warning"] = warning
+        lines = shown({"result": media}, "describe")
+        self.assertEqual(lines[lines.index("Picture timecode starts at 01:00:00:02") + 1], "Warning: " + warning)
+        self.assertIn("Warning: " + warning, shown(plan, "plan"))
+        self.assertIn("Warning: " + warning, shown({"result": media}, "inspect"))
+        applied = {"destination": "out.mxf", "native": plan["native"]}
+        self.assertIn("Warning: " + warning, shown({"job_id": "j", "state": "succeeded", "operation": "apply", "result": applied}, "job-status"))
+        self.assertIn("Warning: " + warning, shown({"job_id": "j", "state": "succeeded", "operation": "plan", "result": plan}, "job-status"))
 
     @unittest.skipIf(os.name == "nt", "uses an executable script")
     def test_oversized_native_output(self):

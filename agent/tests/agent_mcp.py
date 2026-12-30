@@ -236,6 +236,9 @@ async def exercise(project, state):
                 completed = await terminal((await call("apply", plan_id=result["plan_id"]))["job_id"])
                 assert completed["state"] == "succeeded", completed
                 assert warning in completed["result"]["native"]["result"]["master_timecode_warning"], completed
+                for arguments in (("describe", request["master"]), ("job-status", preview["job_id"])):
+                    shown = subprocess.run([*command, *arguments], capture_output=True, text=True, timeout=30)
+                    assert shown.returncode == 0 and f"Warning: {warning}" in shown.stdout, (arguments, shown.stdout, shown.stderr)
                 print("PASS MCP returns the inherited master clock warning before approval and reports it after apply")
 
             def companion(*args):

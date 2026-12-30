@@ -334,13 +334,20 @@ def parser(internal=False):
     return root
 
 
+def show_timecode_warning(media):
+    if media.get("master_timecode_warning"):
+        print("Warning: " + visible(media["master_timecode_warning"]))
+
+
 def display(data, name):
     if "plan_id" in data:
         print(data["message"])
         print("Plan ID " + data["plan_id"])
         if "levels_note" in data:
             print(visible(data["levels_note"]))
-        show_metadata(data.get("native", {}).get("result", {}))
+        native = data.get("native", {}).get("result", {})
+        show_timecode_warning(native)
+        show_metadata(native)
         if "terminal_command" in data:
             print(data["terminal_command"])
     elif "job_id" in data:
@@ -358,6 +365,7 @@ def display(data, name):
                 display(data["result"], "plan")
             else:
                 print("Verified " + shown_path(data["result"]["destination"]))
+                show_timecode_warning(data["result"].get("native", {}).get("result", {}))
                 print("Watch both joins, then check the new file in your own editing and QC tools before delivery.")
         if data.get("error"):
             print(visible(data["error"]["message"]))
@@ -374,6 +382,7 @@ def display(data, name):
             show_metadata(media)
             if media.get("start_timecode"):
                 print(f"Picture timecode starts at {media['start_timecode']}")
+            show_timecode_warning(media)
             if media.get("has_captions_or_subtitles"):
                 print("Caption or subtitle track present.")
             if media.get("has_hdr_signaling"):
@@ -381,6 +390,7 @@ def display(data, name):
         else:
             print("Picture settings match. Plan your exact range to check the fit.")
     else:
+        show_timecode_warning(data.get("result", {}))
         print("Hot/Splice completed the check. Add --json for the full media details.")
 
 
