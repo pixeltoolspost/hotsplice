@@ -1,31 +1,40 @@
 # Changelog
 
-## Unreleased
+## v0.10.1 — CineForm and MXF timecode (2026-12-30)
 
-- Fixed timecode being refused in MXF files from DaVinci Resolve above 30 fps, and at any frame rate when the file crosses midnight. Resolve writes the timecode stamps beside its pictures in its own way. Hot/Splice now reads them, and still refuses timecode when they could also mean another frame.
-- MXF files with a single frame at 47.952, 48, 50, 59.94 or 60 fps now refuse timecode when their only stamp could name two different frames. Use a frame number. Nothing changes for files with two or more frames.
+### CineForm MOV
+
 - CineForm MOVs from DaVinci Resolve, older Adobe apps, and the GoPro CineForm codec now take picture fixes. Before, only files written by FFmpeg did. [Formats](docs/FORMATS.md#cineform-mov) lists the files each app was tested with. A current version of Premiere Pro hasn't been tested yet.
 - CineForm now works at more frame sizes and at any constant frame rate, with no color tag or a standard `nclc` tag that matches in both files.
 - Older QuickTime layouts from Resolve and Adobe apps are now read.
+
+### MXF timecode
+
+- Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecode track disagrees with the timecode stamps stored beside its pictures.
+- Hot/Splice now uses an MXF's timecode only if every stamp beside the pictures matches the timecode track. If a stamp disagrees, the data around the stamps gives another frame rate, or Hot/Splice can't read all the data that may hold a stamp, you can't use timecode to place a fix, find a frame or choose where a fix starts.
+- Above 30 fps, that data must say which frame rate the stamps were written for. If it doesn't, timecode is refused.
+- Above 30 fps, DaVinci Resolve writes those stamps in its own way. Hot/Splice reads them, and refuses timecode when they could also mean another frame.
+- MXF files with a single frame at 47.952, 48, 50, 59.94 or 60 fps now refuse timecode when their only stamp could name two different frames. Use a frame number. Nothing changes for files with two or more frames.
+- An MXF with no stamps can still use its timecode track, if the track fits the frame rate and covers the frame, and Hot/Splice can read the data where stamps would be.
+- Above 60 fps, timecode is refused in any MXF that has stamps, because Hot/Splice can't check them.
+- These refusals can include files whose timecode is right. `describe` and frame numbers still work in them, with a warning. A plan saved for one of them in 0.10.0 may be refused as out of date. Make it again.
+- Fixed MXF files from DaVinci Resolve up to 30 fps being refused as damaged when their timecode crosses midnight.
+- MXF files up to 30 fps whose stamps disagree with the timecode track are no longer refused outright. You can fix them by frame number.
+- Fixed MXF timecode being accepted after the end of the timecode track. Those labels are now refused.
+- Fixed MXF files up to 30 fps being refused over timecode flags that don't change the frame.
+- Hot/Splice doesn't compare other timecode an MXF may carry, such as timecode in ancillary data or a second timecode track in the file's source information.
+
+### Other MXF fixes
+
 - Fixed OP-Atom MXF files from Avid Media Composer being refused as damaged when Avid pads the end of the picture data.
 - Fixed narrow DNxHD in MXF, such as 960 × 720, being refused when Adobe Media Encoder labels it with its display width.
 - Fixed interlaced DNxHD in MXF being refused when each field is labeled with the height of the whole frame.
 - MXF files in a codec Hot/Splice doesn't support, such as XDCAM, now say so instead of saying the file is damaged.
 
-## v0.10.1 — MXF timecode checks (2026-12-29)
+### Lists, AI tools and guides
 
-- Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecode track disagrees with the timecode stamps stored beside its pictures.
-- Hot/Splice now uses an MXF's timecode only if every stamp beside the pictures matches the timecode track. If a stamp disagrees, the data around the stamps gives another frame rate, or Hot/Splice can't read all the data that may hold a stamp, you can't use timecode to place a fix, find a frame or choose where a fix starts.
-- Above 30 fps, that data must say which frame rate the stamps were written for. If it doesn't, timecode is refused.
-- An MXF with no stamps can still use its timecode track, if the track fits the frame rate and covers the frame, and Hot/Splice can read the data where stamps would be.
-- Above 60 fps, timecode is refused in any MXF that has stamps, because Hot/Splice can't check them.
-- These refusals can include files whose timecode is right. `describe` and frame numbers still work in them, with a warning. A plan saved for one of them in 0.10.0 may be refused as out of date. Make it again.
-- MXF files up to 30 fps whose stamps disagree with the timecode track are no longer refused outright. You can fix them by frame number.
-- Hot/Splice doesn't compare other timecode an MXF may carry, such as timecode in ancillary data or a second timecode track in the file's source information.
-- The AI tools' plain-text output now shows the master's timecode warning.
-- Fixed MXF timecode being accepted after the end of the timecode track. Those labels are now refused.
-- Fixed MXF files up to 30 fps being refused over timecode flags that don't change the frame.
 - Batch lists, fix lists and saved plans that repeat a field are now refused before any fix runs. They must also be standard JSON, so single-quoted text is refused. AI requests that repeat a field are refused too.
+- The AI tools' plain-text output now shows the master's timecode warning.
 - Fixed links to the install and repair guides in the downloads.
 - MXF and CineForm MOV support no longer carries a beta label in the app or the guides. Machine-readable fields that say `"picture_repair_support":"beta"` are unchanged, so scripts that read them keep working. The limits in [MXF masters](docs/MXF.md) and [Formats](docs/FORMATS.md#cineform-mov) still apply.
 

@@ -36,7 +36,7 @@ Post production has become hard enough. I'm Jason Bowdach, and I designed Hot/Sp
 
 The [install guide](docs/INSTALL.md) has every step, including how to update and uninstall. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/SHA256SUMS).
 
-**New in 0.10.1:** Hot/Splice won't use an MXF's timecode to place a fix when the file's timecode track and stamps disagree or can't be checked, or when the label falls outside the timecode track. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
+**New in 0.10.1:** Hot/Splice repairs picture in CineForm MOV files from DaVinci Resolve, in YUV, RGB and RGB with alpha. It also won't use an MXF's timecode to place a fix when the file's timecode track and stamps disagree or can't be checked, or when the label falls outside the timecode track. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
 
 Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](NOTICE).
 
@@ -107,7 +107,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 | **ProRes** MOV | 422 Proxy, LT, 422 and HQ, plus 4444 and 4444 XQ with or without alpha. Progressive or interlaced. Tested from SD to 8K. | PCM, from one channel to a full mix |
 | **DNxHD** MOV (new) | 1080p and 720p, plus 1080i with the top field first | PCM |
 | **DNxHR** MOV (new) | LB, SQ, HQ, HQX and 444, progressive, from SD to 8K | PCM |
-| **CineForm** MOV (new) | Progressive files from Resolve, Adobe apps, the GoPro CineForm codec or FFmpeg, up to 8K. Export both files from the same app with the same settings. See [what was tested](docs/FORMATS.md#cineform-mov). | Not yet |
+| **CineForm** MOV (new) | Progressive files from Resolve, older Adobe apps, the GoPro CineForm codec or FFmpeg, up to 8K. Export both files from the same app with the same settings. See [what was tested](docs/FORMATS.md#cineform-mov). | Not yet |
 | **MXF** (new) | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within the [tested limits](docs/MXF.md) | PCM in OP1a |
 
 [HDR10 picture fixes](docs/HDR10.md) work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
@@ -120,7 +120,6 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 
 ### What doesn't work yet
 
-- MP4 and MKV files, and H.264 and H.265 (HEVC) picture. These are next.
 - Interlaced or 3D CineForm, and CineForm in AVI or MXF.
 - Other MXF types, and MXF in XDCAM, AVC-Intra or JPEG 2000.
 - IMF and DCP.
