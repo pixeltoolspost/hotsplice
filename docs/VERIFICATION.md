@@ -186,19 +186,24 @@ An MXF repair is written once from start to end and checked before it gets its f
 
 ## CineForm MOV
 
-CineForm MOV picture replacement covers the FFmpeg CFHD
-[layouts listed in Formats](FORMATS.md#cineform-mov). Both files must
-carry identical sample-entry bytes. Use the same FFmpeg version for both
-exports. The CineForm sample entry must name the FFmpeg version, so an
-export with `-bitexact` that omits it is refused.
+CineForm MOV picture replacement covers the
+[files listed in Formats](FORMATS.md#cineform-mov). Two encoders write them:
+GoPro's, which editing apps use, and FFmpeg's. They order and size their packets
+differently, so each has its own rules, and a fix must come from the same encoder
+as its master. The sample entries of both files must match. The one exception is
+the space after the compressor name, where Resolve leaves random bytes.
 
 The parser checks every stored packet, including trimmed samples, for one
-spatial intra picture with the expected plane and band geometry. Every band
-must match a complete quantization profile in the pinned FFmpeg encoder
-tables. The profile and native pixel layout must agree across all stored
-frames and between master and donor. Variable packet lengths are supported
-within a raster-specific bound from the encoder. The new file retains the
-master's supported tracks and identity. Both verification modes compare
+spatial intra picture with the expected plane and band geometry. It reads every
+coefficient code and requires every size stored in the packet to match its
+contents. Encoder, pixel layout and quality must agree across all stored frames
+and between master and donor. FFmpeg uses fixed quantization tables, so every band
+must match one of them. GoPro's encoder adapts its tables to each picture, so
+there the stored quality setting must match. Resolve can store display curves and
+other color settings in the packets. Those must match too.
+
+Variable packet lengths are supported within a raster-specific bound. The new file
+retains the master's supported tracks and identity. Both verification modes compare
 source packet bytes and FFmpeg's decoded native planes over their respective
 windows, including the native RGB and alpha planes where present.
 
@@ -232,7 +237,6 @@ expansion, which left-shifts a negative integer for alpha values below 256
 those values are clipped to zero. Decoded comparison therefore cannot
 distinguish alpha values in that range. The packet byte comparison does.
 
-Other writers, unsupported rasters or pixel formats, interlace, stereo,
-multi-frame GOPs, HDR signaling and PCM replacement involving CineForm
-aren't supported. GoPro and CineForm identify the codec and are
+Unsupported rasters or pixel formats, interlace, stereo, protected pictures,
+multi-frame GOPs and PCM replacement involving CineForm aren't supported. GoPro and CineForm identify the codec and are
 trademarks of GoPro, Inc.

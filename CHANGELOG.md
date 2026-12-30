@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- CineForm MOVs from DaVinci Resolve, Adobe After Effects and Media Encoder, and the GoPro CineForm codec now take picture fixes. Before, only files written by FFmpeg did. [Formats](docs/FORMATS.md#cineform-mov) lists what was tested. Current versions of Resolve and Premiere Pro haven't been tested yet.
+- CineForm now works at more frame sizes and at any constant frame rate, with any `nclc` color tag.
+- Older QuickTime layouts from Resolve and Adobe apps are now read.
+- Fixed OP-Atom MXF files from Avid Media Composer being refused as damaged when Avid pads the end of the picture data.
+- Fixed narrow DNxHD in MXF, such as 960 × 720, being refused when Adobe Media Encoder labels it with its display width.
+
 ## v0.10.1 — MXF timecode checks (2026-12-29)
 
 - Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecode track disagrees with the timecode stamps stored beside its pictures.

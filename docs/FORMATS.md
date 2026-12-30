@@ -122,29 +122,36 @@ MXF support covers ProRes and DNx masters in OP1a, and DNx picture files in OP-A
 
 ## CineForm MOV
 
-Picture repair supports matching FFmpeg 9.0.2-written CFHD QuickTime MOVs within these limits.
+Picture fixes work on CineForm MOVs from editing apps and from FFmpeg.
 
 | Property | Accepted |
 | --- | --- |
-| Raster | 720 × 480, 720 × 486, 720 × 576, 1280 × 720, 1920 × 1080, 2048 × 1080, 3840 × 2160, 4096 × 2160, 7680 × 4320, or 8192 × 4320 |
-| Exact frame rates | 24000/1001, 24, 25, 30000/1001, 30, 48000/1001, 48, 50, 60000/1001, 60, 100, 120000/1001, or 120 fps |
-| Scan and aspect | Constant-rate, square-pixel, full-raster progressive picture |
-| Native picture | 10-bit YCbCr 4:2:2, 12-bit RGB 4:4:4, or 12-bit RGBA 4:4:4:4 |
-| Encoder quality | FFmpeg `cfhd` quality settings 0 through 12, with matching quantization throughout both files |
-| Color signaling | Both entries omit color signaling or carry identical `nclc` IDs for BT.709 (1/1/1), SMPTE 170M (6/6/6) or BT.470BG (5/6/5 or 5/5/5) |
-| Timecode | Frame indexes or a matching linked timecode track, including drop-frame at 30000/1001, 60000/1001 and 120000/1001 |
+| Size | 64 × 64 to 8192 × 4320. The width must be a multiple of 16, or of 8 for RGB. FFmpeg's 720 × 486 4:2:2 files are refused. |
+| Frame rate | Any constant rate |
+| Scan and aspect | Progressive, square pixels, full frame |
+| Picture | 10-bit YCbCr 4:2:2, 12-bit RGB 4:4:4, or 12-bit RGBA 4:4:4:4 |
+| Quality | Any, when the master and the fix use the same setting |
+| Color tags | None, or the same `nclc` tag in both files |
+| Timecode | Frame numbers or a matching linked timecode track, including drop-frame |
 
-Use the same FFmpeg version for master and fix and leave `-bitexact` off.
-Only one spatial intra picture per sample is supported. Unsupported raster,
-timing, field structure, chroma, depth, alpha, HDR signaling, mismatched
-sample entries and PCM edits with CineForm are refused.
+Export the fix from the same app as the master, with the same settings. Resolve can store display curves
+inside each CineForm picture. If those differ between the two files, Hot/Splice refuses the fix.
 
-720 × 486 is RGB/RGBA only. It requires a coded height of 488 and a display
-height of 486. FFmpeg 9.0.2 cannot decode its YCbCr layout because of chroma
-lowpass alignment, so Hot/Splice refuses that combination.
+These writers were tested with real files:
 
-Resolve, Premiere and GoPro exports are untested and may be refused. See
-[verification](VERIFICATION.md#cineform-mov) for details.
+| Writer | Tested |
+| --- | --- |
+| DaVinci Resolve | HD exports from 2015, 10-bit YUV and 16-bit RGB, 23.976 fps |
+| Adobe After Effects and Media Encoder | HD RGBA exports from 2015 to 2018, 23.976 fps |
+| GoPro CineForm codec for QuickTime | HD 10-bit files, 23.976 and 29.97 drop-frame |
+| CineForm HD (2013 QuickTime files) | HD 10-bit files, 23.976 fps |
+| FFmpeg 9.0.2 | SD to 8K, 13 quality settings, 23.976 to 120 fps |
+
+GoPro's open-source encoder, which these apps are built on, was also tested at six quality settings and other
+frame sizes. CineForm from a current version of Resolve or Premiere Pro hasn't been tested yet.
+
+Interlaced, 3D and protected CineForm, and CineForm in AVI or MXF, are refused. So are sound fixes in a CineForm
+master. See [verification](VERIFICATION.md#cineform-mov) for details.
 
 ## Audio fixes
 

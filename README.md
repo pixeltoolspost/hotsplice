@@ -107,7 +107,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 | **ProRes** MOV | 422 Proxy, LT, 422 and HQ, plus 4444 and 4444 XQ with or without alpha. Progressive or interlaced. Tested from SD to 8K. | PCM, from one channel to a full mix |
 | **DNxHD** MOV (new) | 1080p and 720p, plus 1080i with the top field first | PCM |
 | **DNxHR** MOV (new) | LB, SQ, HQ, HQX and 444, progressive, from SD to 8K | PCM |
-| **CineForm** MOV (new) | Progressive files written by FFmpeg, from SD to 8K in the [listed sizes](docs/FORMATS.md#cineform-mov). Write both files with the same version of FFmpeg. | Not yet |
+| **CineForm** MOV (new) | Progressive files from Resolve, Adobe apps, the GoPro CineForm codec or FFmpeg, up to 8K. Export both files from the same app with the same settings. See [what was tested](docs/FORMATS.md#cineform-mov). | Not yet |
 | **MXF** (new) | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within the [tested limits](docs/MXF.md) | PCM in OP1a |
 
 [HDR10 picture fixes](docs/HDR10.md) work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
@@ -121,7 +121,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 ### What doesn't work yet
 
 - MP4 and MKV files, and H.264 and H.265 (HEVC) picture. These are next.
-- CineForm from Premiere, Resolve or GoPro. It's untested and may be refused. HDR in CineForm isn't supported.
+- Interlaced or 3D CineForm, and CineForm in AVI or MXF.
 - Other MXF types, and MXF in XDCAM, AVC-Intra or JPEG 2000.
 - IMF and DCP.
 - Changing the length of the master. A fix replaces the same number of frames.

@@ -812,7 +812,7 @@ void read_picture(const File& file,const Callbacks& callbacks,hotsplice_phase ph
     const bool paired=!prores && head[5]!=1;
     const bool fields=prores ? (head[20]>>2&3)!=0 : paired || mbaff;
     out.scan_label_differs=fields!=(layout==1 || layout==3);
-    const auto width=prores ? number(head,16,2) : number(head,0x1a,2);
+    const auto width=prores ? number(head,16,2) : vc3::stored_width(uint32_t(number(head,0x28,4)),uint16_t(number(head,0x1a,2)));
     const auto height=prores ? number(head,18,2) : number(head,0x18,2)*(paired ? 2 : 1);
     const bool thin=coding.codec==PictureCodec::DnxHD && vc3::thin_raster(uint16_t(width),uint16_t(height));
     supported(prores || thin || vc3::supported_raster(coding.codec,uint16_t(width),uint16_t(height)),

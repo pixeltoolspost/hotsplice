@@ -83,7 +83,7 @@ The [formats page](FORMATS.md#files-from-editing-apps) lists the DNx types that 
 
 ## CineForm
 
-Write the master and the fix with the same version of FFmpeg and the same quality setting. Exports from Premiere Pro, Resolve and GoPro are untested and may be refused.
+Export the master and the fix from the same app, with the same quality setting. With FFmpeg, use the same version for both. See [which apps were tested](FORMATS.md#cineform-mov).
 
 ## Data levels
 

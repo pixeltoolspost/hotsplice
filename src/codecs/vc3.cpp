@@ -87,7 +87,7 @@ void check_header(const Bytes& header, const Mode& mode, uint16_t width, uint16_
     require(header[5]==parity,"Unsupported DNx scan or field parity.");
     require(header[6]==(mode.mbaff ? 0xa0 : 0x80),"Unsupported DNx MBAFF or coding-unit flags.");
     require(header[7]==0xa0,"Unsupported DNx alpha, auxiliary or premultiplication flags.");
-    require(u16(header,0x1a)==width && u16(header,0x18)==height && u16(header,0x1d)==height,
+    require(stored_width(mode.cid,u16(header,0x1a))==width && u16(header,0x18)==height && u16(header,0x1d)==height,
             "Unsupported DNx coded raster or inconsistent field geometry.");
     require(header[0x21]==(depth==8 ? 0x38 : depth==10 ? 0x58 : 0x78),
             "DNx bit depth or reserved depth bits disagree with the qualified CID.");
@@ -124,6 +124,11 @@ bool supported_raster(PictureCodec codec,uint16_t width,uint16_t height) {
            uint64_t(width)*height<=8192u*4320u;
 }
 
+uint16_t stored_width(uint32_t cid,uint16_t labelled) {
+    const auto& mode=mode_for(cid);
+    return thin_raster(mode.width,mode.height) && labelled==mode.width/3*4 ? mode.width : labelled;
+}
+
 PictureFacts read_sample(const File& file,Span packet,PictureCodec expected,uint16_t width,uint16_t height,
                          bool fields) {
     const uint16_t unit_height=fields ? height/2 : height;
@@ -153,12 +158,14 @@ PictureFacts read_sample(const File& file,Span packet,PictureCodec expected,uint
         const auto offset=packet.offset+size;
         const auto second=file.read(offset,header_size);
         require(u32(second,0x28)==mode.cid,"DNx field compression ID (CID) differs.");
+        require(u16(second,0x1a)==u16(header,0x1a),"DNx field width labels differ.");
         check_header(second,mode,width,unit_height,3,depth);
         check_unit(file,offset,size,second,lines,mode.version,older_label);
     }
     return {expected,chroma(mode,header,first_macroblock),
             fields || mode.mbaff ? PictureScan::TopFieldFirst : PictureScan::Progressive,width,height,
-            depth,0,uint8_t(header[0x2c]>>1&3),mode.cid,static_cast<uint32_t>(packet.size),mode.mbaff};
+            depth,0,uint8_t(header[0x2c]>>1&3),mode.cid,static_cast<uint32_t>(packet.size),mode.mbaff,
+            u16(header,0x1a)!=width};
 }
 
 bool supported_rate(const PictureFacts& picture,uint32_t scale,uint32_t delta) {

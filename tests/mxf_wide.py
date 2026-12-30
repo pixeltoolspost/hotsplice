@@ -788,7 +788,34 @@ def clear_transform(source, target, chosen=lambda unit, row: True):
     return target
 
 
+def relabelled(source, target, width, chosen=lambda unit: True):
+    """Write another width into the header of the chosen DNxHD pictures."""
+    data = bytearray(source.read_bytes())
+    essence = [item for item in klvs(bytes(data)) if item.key[12] == 0x15]
+    for unit, item in enumerate(essence):
+        assert data[item.value:item.value + 5] == bytes.fromhex("0000028001") or data[item.value:item.value + 5] == bytes.fromhex("0000028002")
+        if chosen(unit):
+            struct.pack_into(">H", data, item.value + 0x1A, width)
+    assert essence
+    target.write_bytes(data)
+    return target
+
+
+def display_width_labels():
+    """Adobe Media Encoder labels a 960 x 720 picture 1280 wide. The compression ID says what is stored."""
+    for cid, rate, shown in (("1258", "60000/1001", 1280), ("1259", "25", 1920)):
+        plain, plain_fix = bmx("r-label", "dnxhd", cid, rate, (1,))
+        master, fix = (relabelled(path, WORK / f"r-{shown}-{path.name}", shown) for path in (plain, plain_fix))
+        assert packets(master) != packets(plain)
+        repair(f"r-label-{shown}", master, fix)
+        print("PASS refused a fix with the other label", cid, refused("", "plan", master, plain_fix, 3, 4, 0), flush=True)
+        for name, change in (("another width", (shown - 16, lambda unit: True)), ("a mixture", (shown - shown // 4, lambda unit: unit == 5))):
+            wrong = relabelled(master, WORK / "r-wrong.mxf", *change)
+            print("PASS refused", name, cid, refused("MXF", "plan", wrong, fix, 3, 4, 0), flush=True)
+
+
 def refusals():
+    display_width_labels()
     output = WORK / "refused.mxf"
     master, fix = bmx("r-base", "prores", "hq", "25", (1, 1), ("--kag-size-512",))
     hd, hd_fix = bmx("r-hd", "dnxhd", "1238", "25", (1, 1))

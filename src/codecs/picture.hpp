@@ -24,6 +24,7 @@ struct PictureFacts {
     uint32_t cid{};
     uint32_t unit_bytes{};
     bool mbaff{}; // interlaced macroblocks inside one full-frame coding unit
+    bool display_width_label{}; // a thin DNxHD raster labelled 1920 or 1280 wide
 
     bool is_rgb() const { return chroma==PictureChroma::Rgb444 || chroma==PictureChroma::AdaptiveRgb444; }
     bool is_444() const { return chroma!=PictureChroma::Yuv422; }

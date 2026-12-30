@@ -174,7 +174,7 @@ For a picture fix, match these:
 
 For a sound fix, export uncompressed PCM as WAV or MOV. Match the sample rate, the bit depth, and integer or float.
 
-DNx and CineForm masters have [extra limits](FORMATS.md#dnxhd-and-dnxhr-mov). For CineForm, write the master and the fix with the same version of FFmpeg.
+DNx and CineForm masters have [extra limits](FORMATS.md#dnxhd-and-dnxhr-mov). For CineForm, export the master and the fix from the same app with the same settings.
 
 For DaVinci Resolve settings and examples, see [match your export](MATCH-YOUR-EXPORT.md). Setting names differ between applications. The test that counts is whether Hot/Splice accepts the pair:
 
