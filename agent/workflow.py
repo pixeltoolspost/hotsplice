@@ -954,7 +954,7 @@ class Workflow:
                     print(f"Color      {picture['chroma']}")
                 if native.get("linked_files"):
                     print(f"Sound      Linked files kept as they are: {len(native['linked_files'])}")
-                print("Support    Beta. Check the result in your editing system before delivery.")
+                print("Support    Check the result in your editing system before delivery.")
             for edit in native.get("edits", []):
                 if "first_timecode" in edit and "last_timecode" in edit:
                     print(f"Timecode   {edit['first_timecode']} to {edit['last_timecode']} (inclusive)")
@@ -989,7 +989,7 @@ class Workflow:
         if picture.get("chroma") in ("RGB 4:4:4", "YCbCr 4:4:4"):
             print(f"Color      {picture['chroma']}")
         if picture["sample_entry"] == "CFHD":
-            print("Support    Beta. Check the result in your editing system before delivery.")
+            print("Support    Check the result in your editing system before delivery.")
 
     def show_multi_preview(self, body):
         native = self.multi_plan(body)

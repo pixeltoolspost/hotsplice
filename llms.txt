@@ -1,6 +1,6 @@
 # Hot/Splice
 
-> Free GPL-3.0-only CLI and C library by PixelTools for replacing picture frames or PCM audio in a finished MOV or MXF (beta) master. Supported picture formats are ProRes, DNxHD, DNxHR and CineForm (beta, picture fixes only). MXF is in beta for ProRes and DNx in OP1a and for DNx in OP-Atom. It takes one fix at a time. Hot/Splice writes a new file and verifies it before it gets its final name.
+> Free GPL-3.0-only CLI and C library by PixelTools for replacing picture frames or PCM audio in a finished MOV or MXF master. Supported picture formats are ProRes, DNxHD, DNxHR and CineForm (picture fixes only). MXF support covers ProRes and DNx in OP1a and DNx in OP-Atom. It takes one fix at a time. Hot/Splice writes a new file and verifies it before it gets its final name.
 
 - [Install](docs/INSTALL.md)
 - [All guides](docs/README.md)

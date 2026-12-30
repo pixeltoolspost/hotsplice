@@ -475,7 +475,7 @@ def agent():
             early = run(*command, "apply", plan_id)
             assert early.returncode and b"Approve this plan" in early.stdout + early.stderr and not output.exists()
             confirm([str(part) for part in (*command, "approve", plan_id)],
-                    rb"Format +'" + terms + rb"[\r\n]+Identity +Preserve the master movie identity[\r\n]+Support +Beta\."
+                    rb"Format +'" + terms + rb"[\r\n]+Identity +Preserve the master movie identity[\r\n]+Support +Check the result"
                     rb"[\s\S]*?Type (APPROVE [A-Z0-9]+) to approve")
             if stale:
                 with fix.open("r+b") as stream:

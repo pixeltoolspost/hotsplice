@@ -124,7 +124,7 @@ std::string mxf_details(Value native) {
         linked = "\n\nLinked sound\nFiles kept as they are: " + std::to_string(count);
     }
     return "\n\nFormat\n" + std::string(container) + ", " + encoding + "\n\nIdentity\nPreserve the master movie identity"
-        + color + linked + "\n\nSupport\nBeta. Check the result in your editing system before delivery.";
+        + color + linked + "\n\nSupport\nCheck the result in your editing system before delivery.";
 }
 
 std::string master_warning(Value native) {

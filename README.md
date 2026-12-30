@@ -11,7 +11,7 @@
 
 Hot/Splice is a digital insert edit for a finished master. Export only the frames or the sound you need to change, and Hot/Splice puts them into a new copy of the master. Everything you already approved is copied across without re-encoding, and your original file is left alone.
 
-It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm (beta, picture only), and on MXF masters (beta).
+It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm (picture only), and on MXF masters.
 
 [![Release](https://img.shields.io/github/v/release/pixeltoolspost/hotsplice?include_prereleases&label=release)](https://github.com/pixeltoolspost/hotsplice/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
@@ -107,8 +107,8 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 | **ProRes** MOV | 422 Proxy, LT, 422 and HQ, plus 4444 and 4444 XQ with or without alpha. Progressive or interlaced. Tested from SD to 8K. | PCM, from one channel to a full mix |
 | **DNxHD** MOV (new) | 1080p and 720p, plus 1080i with the top field first | PCM |
 | **DNxHR** MOV (new) | LB, SQ, HQ, HQX and 444, progressive, from SD to 8K | PCM |
-| **CineForm** MOV (new, beta) | Progressive files written by FFmpeg, from SD to 8K in the [listed sizes](docs/FORMATS.md#cineform-mov-beta). Write both files with the same version of FFmpeg. | Not yet |
-| **MXF** (new, beta) | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within the [tested limits](docs/MXF.md) | PCM in OP1a |
+| **CineForm** MOV (new) | Progressive files written by FFmpeg, from SD to 8K in the [listed sizes](docs/FORMATS.md#cineform-mov). Write both files with the same version of FFmpeg. | Not yet |
+| **MXF** (new) | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within the [tested limits](docs/MXF.md) | PCM in OP1a |
 
 [HDR10 picture fixes](docs/HDR10.md) work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
 

@@ -180,14 +180,14 @@ level value in turn, and checks that the fix is refused by name and that a
 changed output fails verification. FFmpeg leaves DNxHR pictures marked Rec.709,
 so the test sets the Rec.2020 code in each picture, as Resolve does.
 
-## MXF beta
+## MXF
 
 An MXF repair is written once from start to end and checked before it gets its final name. Hot/Splice compares every kept byte with the master and decodes the pictures around the fix, or every picture with `--full-decode`. The check uses separate code from the MXF reader and writer. It can't tell you how another application reads the file, so open the new MXF in the system that will receive it. See [MXF masters](MXF.md#before-delivery).
 
-## CineForm MOV beta
+## CineForm MOV
 
 CineForm MOV picture replacement covers the FFmpeg CFHD
-[layouts listed in Formats](FORMATS.md#cineform-mov-beta). Both files must
+[layouts listed in Formats](FORMATS.md#cineform-mov). Both files must
 carry identical sample-entry bytes. Use the same FFmpeg version for both
 exports. The CineForm sample entry must name the FFmpeg version, so an
 export with `-bitexact` that omits it is refused.
@@ -234,5 +234,5 @@ distinguish alpha values in that range. The packet byte comparison does.
 
 Other writers, unsupported rasters or pixel formats, interlace, stereo,
 multi-frame GOPs, HDR signaling and PCM replacement involving CineForm
-remain outside the beta. GoPro and CineForm identify the codec and are
+aren't supported. GoPro and CineForm identify the codec and are
 trademarks of GoPro, Inc.

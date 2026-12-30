@@ -15,6 +15,7 @@
 - Fixed MXF files up to 30 fps being refused over timecode flags that don't change the frame.
 - Batch lists, fix lists and saved plans that repeat a field are now refused before any fix runs. They must also be standard JSON, so single-quoted text is refused. AI requests that repeat a field are refused too.
 - Fixed links to the install and repair guides in the downloads.
+- MXF and CineForm MOV support no longer carries a beta label. The limits in [MXF masters](docs/MXF.md) and [Formats](docs/FORMATS.md#cineform-mov) still apply.
 
 ## v0.10.0 — Several fixes, one master (2026-12-29)
 
@@ -68,7 +69,7 @@
 
 ### CineForm MOV beta
 
-- Added picture fixes for matching progressive CineForm MOVs written by the same version of FFmpeg, in the [listed sizes and rates](docs/FORMATS.md#cineform-mov-beta) from SD to 8K and up to 120 fps. The picture can be 10-bit 4:2:2, or 12-bit RGB with or without alpha.
+- Added picture fixes for matching progressive CineForm MOVs written by the same version of FFmpeg, in the [listed sizes and rates](docs/FORMATS.md#cineform-mov) from SD to 8K and up to 120 fps. The picture can be 10-bit 4:2:2, or 12-bit RGB with or without alpha.
 - CineForm exports from Premiere, Resolve and GoPro are untested and may be refused.
 - Added progress and Ctrl+C while CineForm files are checked. Every stored frame is scanned, so long files take a while.
 

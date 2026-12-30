@@ -2,7 +2,7 @@
 
 > **Fixed in 0.10.1:** in 0.10.0, if an MXF's timecode track disagreed with the timecode stamps beside its pictures, or its timecode stopped before the picture did, a fix placed by timecode could land on the wrong frame and still pass the check. If you placed an MXF fix by timecode in 0.10.0, watch its start and end. Separately, a batch job that listed `at` twice used the last one. 0.10.1 refuses it.
 
-Hot/Splice™ can replace pictures or PCM sound in a finished MXF master and write a new MXF. MXF support is in beta, so we've listed what we tested and what we haven't.
+Hot/Splice™ can replace pictures or PCM sound in a finished MXF master and write a new MXF. This page lists what we tested and what we haven't.
 
 ## What works
 

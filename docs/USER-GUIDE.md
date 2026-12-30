@@ -4,7 +4,7 @@ This is the careful route. You save a plan, read it, and write the movie from it
 
 ## Export the fix
 
-Keep the approved master. In your editing or grading application, render just the corrected range with the master's settings: codec and type, frame size, pixel aspect, frame rate, field order, alpha and color. It can be picture-only. [Match your export](MATCH-YOUR-EXPORT.md) shows where to find them. [DNx](FORMATS.md#dnxhd-and-dnxhr-mov), [CineForm](FORMATS.md#cineform-mov-beta) and [MXF](MXF.md) masters have extra limits.
+Keep the approved master. In your editing or grading application, render just the corrected range with the master's settings: codec and type, frame size, pixel aspect, frame rate, field order, alpha and color. It can be picture-only. [Match your export](MATCH-YOUR-EXPORT.md) shows where to find them. [DNx](FORMATS.md#dnxhd-and-dnxhr-mov), [CineForm](FORMATS.md#cineform-mov) and [MXF](MXF.md) masters have extra limits.
 
 If you export with handles, count the extra frames before the fix. You'll need that number for the plan.
 

@@ -1,6 +1,6 @@
 # Formats
 
-Start with a finished QuickTime MOV master. MXF masters have [their own page](MXF.md). The picture can be ProRes, [DNxHD or DNxHR](#dnxhd-and-dnxhr-mov) or [CineForm](#cineform-mov-beta) (beta). The MOV must contain its own media and use a single picture track. The .mov on the end doesn't tell you what's inside, so check your master and fix together with [`check-donor`](CLI.md#inspect-and-check-a-donor).
+Start with a finished QuickTime MOV master. MXF masters have [their own page](MXF.md). The picture can be ProRes, [DNxHD or DNxHR](#dnxhd-and-dnxhr-mov) or [CineForm](#cineform-mov). The MOV must contain its own media and use a single picture track. The .mov on the end doesn't tell you what's inside, so check your master and fix together with [`check-donor`](CLI.md#inspect-and-check-a-donor).
 
 | Part | Current coverage |
 | --- | --- |
@@ -118,9 +118,9 @@ before delivery. See [verification](VERIFICATION.md#dnx-mov).
 
 ## MXF
 
-MXF support is in beta for ProRes and DNx masters in OP1a, and for DNx picture files in OP-Atom. See [MXF masters](MXF.md) for the tested limits. The rest of this page describes MOV.
+MXF support covers ProRes and DNx masters in OP1a, and DNx picture files in OP-Atom. See [MXF masters](MXF.md) for the tested limits. The rest of this page describes MOV.
 
-## CineForm MOV beta
+## CineForm MOV
 
 Picture repair supports matching FFmpeg 9.0.2-written CFHD QuickTime MOVs within these limits.
 
@@ -144,7 +144,7 @@ height of 486. FFmpeg 9.0.2 cannot decode its YCbCr layout because of chroma
 lowpass alignment, so Hot/Splice refuses that combination.
 
 Resolve, Premiere and GoPro exports are untested and may be refused. See
-[verification](VERIFICATION.md#cineform-mov-beta) for details.
+[verification](VERIFICATION.md#cineform-mov) for details.
 
 ## Audio fixes
 

@@ -240,7 +240,6 @@ constexpr bool mxf_enabled=true;
 constexpr bool mxf_enabled=false;
 #endif
 constexpr uint64_t mxf_plan_version=5;
-constexpr char mxf_advice[]="MXF repair is in beta. Check the new file in your own editing and QC tools before delivery.";
 constexpr char check_advice[]="Check the new file in your own editing and QC tools before delivery.";
 
 std::string cineform_layout(const Track& video) {
@@ -1453,7 +1452,7 @@ Report write_verify_publish(Destination& destination,const Inputs& input,const M
     num(data,"decoded_frames",result.decoded);
     add_picture_contract(data,input.master.tracks[Video]);
     set(data,layout_check_name(input.master),json_object_new_boolean(true));
-    if (input.master.mxf) str(data,"advice",mxf_advice);
+    if (input.master.mxf) str(data,"advice",check_advice);
     num(data,"first_frame",input.requested.first);
     num(data,"frames_replaced",input.requested.end-input.requested.first);
     if (clock_covers(input.master,input.requested.first))
@@ -1912,7 +1911,6 @@ Report many_result(const ManyInputs& input,const ManyMap& map,uint64_t decoded,b
     if (!picture.picture.is_prores()) {
         describe_picture_support(data,picture);
         if (const auto note=picture_label_note(picture); !note.empty()) notes+=note+"\n";
-        if (picture.picture.is_cineform()) notes+=picture_profile(picture)+" repair is in beta. ";
         notes+=std::string(check_advice)+"\n";
     }
     bool replaces_picture=false;
@@ -2015,8 +2013,8 @@ Report apply_to(Destination& destination,const Inputs& input,const std::string& 
             str(details,"resolved_edit",summary);
         } else preview_timecode(summary,details,input.master,range.first,range.end-1);
         if (input.master.mxf) {
-            str(details,"advice",mxf_advice);
-            summary+="\n  "+picture_profile(picture)+" in "+std::string(picture.wrapper)+". Preserve master identity.\n  "+mxf_advice;
+            str(details,"advice",check_advice);
+            summary+="\n  "+picture_profile(picture)+" in "+std::string(picture.wrapper)+". Preserve master identity.\n  "+check_advice;
         } else if (picture.picture.is_dnx()) {
             describe_picture_support(details,picture);
             summary+="\n  "+picture_profile(picture)+", "+std::to_string(picture.picture.depth)+
@@ -2026,7 +2024,7 @@ Report apply_to(Destination& destination,const Inputs& input,const std::string& 
             summary+=check_advice;
         } else if (picture.picture.is_cineform()) {
             describe_picture_support(details,picture);
-            summary+="\n  "+cineform_layout(picture)+" QuickTime MOV (beta). Preserve master identity. ";
+            summary+="\n  "+cineform_layout(picture)+" QuickTime MOV. Preserve master identity. ";
             summary+=check_advice;
         }
         if (const auto note=light_level_note(picture); !note.empty()) {
@@ -2174,7 +2172,7 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
                 require(json_object_array_add(flags,json_object_new_int(value))==0,"JSON allocation failed");
     }
     std::ostringstream summary;
-    summary<<format<<(video.picture.is_cineform() ? " (beta)" : "")<<" in "<<(movie.mxf ? video.wrapper : "MOV")<<'\n';
+    summary<<format<<" in "<<(movie.mxf ? video.wrapper : "MOV")<<'\n';
     if (movie.mxf) {
         auto layout=object();
         describe_mxf(layout,summary,movie.mxf->facts,true);
@@ -2200,8 +2198,8 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
             require(json_object_array_add(reasons,entry.release())==0,"JSON allocation failed");
         }
         set(result,"mxf",layout.release());
-        str(result,"advice",mxf_advice);
-        summary<<mxf_advice<<'\n';
+        str(result,"advice",check_advice);
+        summary<<check_advice<<'\n';
     }
     if (advise) summary<<check_advice<<'\n';
     if (const auto note=picture_label_note(video); !note.empty()) summary<<note<<'\n';
@@ -2630,7 +2628,7 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
     if (advise) describe_picture_support(receipt,master.tracks[Video]);
     if (master.mxf) {
         str(receipt,"container",std::string(master.tracks[Video].wrapper));
-        str(receipt,"advice",mxf_advice);
+        str(receipt,"advice",check_advice);
     }
     str(receipt,"cut",selection.fade ? "linear-fade" : "hard");
     if (selection.fade) {
@@ -2737,7 +2735,7 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
     if (preview) {
         if (selection.fade) summary+="\nOverlapping sounds can cancel each other during a fade. Listen to both joins.";
         if (advise) summary+="\n"+std::string(check_advice);
-        if (master.mxf) summary+="\n"+std::string(mxf_advice);
+        if (master.mxf) summary+="\n"+std::string(check_advice);
         return {dump(receipt),warning_line(master)+
             metadata_summary(json_object_object_get(receipt.get(),"master_metadata"))+summary+"\nOutput "+terminal_text(request.output)+"\nPreview only."};
     }

@@ -11,8 +11,8 @@ Hot/Splice has builds for Mac, Windows and Linux.
 - **Several fixes in one run.** List up to 32 picture and sound fixes for a MOV master and get one new file.
 - **DNxHD and DNxHR MOV.** New, including 4:4:4, in the [listed sizes, rates and types](docs/FORMATS.md#dnxhd-and-dnxhr-mov).
 - **HDR10.** New. Picture fixes in ProRes and DNxHR keep the master's HDR values.
-- **MXF.** New and in beta, for [ProRes and DNx masters](docs/MXF.md) in OP1a, and DNx in OP-Atom. One fix at a time.
-- **CineForm MOV.** New and in beta, for matching files written by FFmpeg, from SD to 8K.
+- **MXF.** New, for [ProRes and DNx masters](docs/MXF.md) in OP1a, and DNx in OP-Atom. One fix at a time.
+- **CineForm MOV.** New, for matching files written by FFmpeg, from SD to 8K.
 - **Guided drag and drop.** Drag your master and your fix into the terminal and answer a few questions.
 - **MCP server.** Prepare and verify repairs with an MCP client and approve the exact edit in your own terminal.
 

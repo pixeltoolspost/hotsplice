@@ -106,7 +106,6 @@ Run it without arguments in a terminal to choose the master and fix, preview the
 Use a compatible donor and a fresh output name.
 Masters are QuickTime MOV files with ProRes, DNxHD, DNxHR or CineForm picture,
 or MXF files with ProRes, DNxHD or DNxHR picture.
-CineForm and MXF support is in beta.
 An MXF master takes one fix at a time. CineForm masters accept picture fixes only.
 Frame positions start at zero.
 If the donor and master have the same picture count, direct picture replacement defaults to frame zero.

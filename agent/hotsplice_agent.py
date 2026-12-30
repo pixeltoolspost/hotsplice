@@ -33,7 +33,7 @@ TOOLS = {
     "check_donor": ("Check whether a donor matches the master and get the master render settings. A refusal names the setting to change.", {"master": TEXT, "donor": TEXT}),
     "timecode": ("Resolve a timecode label using the source clock and an optional slate offset in frames.",
                  {"input": TEXT, "label": TEXT, "slate_offset": OFFSET}),
-    "plan": ("Start a picture planning job for a MOV master or an MXF master (beta). Use zero-based frames and an exclusive end. "
+    "plan": ("Start a picture planning job for a MOV master or an MXF master. Use zero-based frames and an exclusive end. "
              "All master audio is retained. Name the destination .mxf for an MXF master and .mov otherwise. "
              "Show the user any levels_note or master_timecode_warning in the result. A levels_warning refusal can't be accepted here.",
              {"master": TEXT, "donor": TEXT, "first": FRAME, "end": FRAME, "donor_first": FRAME,

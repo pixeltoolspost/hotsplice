@@ -398,7 +398,7 @@ def mixed_dnx_case(binary, work, name, master, donors, wave):
     preview = cli(binary, "apply", "--dry-run", plan, output)["result"]
     assert (preview.get("picture_repair_support") == "beta") == picture["codec"].startswith("CineForm") and not output.exists(), preview
     text = run(binary, "apply", "--dry-run", plan, output).decode()
-    assert "Check the new file" in text and ("repair is in beta. Check" in text) == picture["codec"].startswith("CineForm"), text
+    assert text.count("Check the new file") == 1 and "beta" not in text, text
     assert ("The MOV labels the picture" in text) == ("container_bit_depth" in picture), text
 
     video = {path: [packet["data_hash"] for packet in packets(path, "v:0")] for path in sources[:-1]}

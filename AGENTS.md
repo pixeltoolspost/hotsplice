@@ -1,6 +1,6 @@
 # Hot/Splice
 
-Hot/Splice replaces picture frames or PCM audio in a finished MOV or MXF (beta) master. It supports ProRes, DNxHD, DNxHR and CineForm picture (beta). It writes a new file, verifies it and leaves the inputs intact.
+Hot/Splice replaces picture frames or PCM audio in a finished MOV or MXF master. It supports ProRes, DNxHD, DNxHR and CineForm picture. It writes a new file, verifies it and leaves the inputs intact.
 
 - For setup, read [Install](docs/INSTALL.md) and [MCP setup](docs/AGENT-SETUP.md). For development, use [Contributing](CONTRIBUTING.md).
 - For a repair, have the user identify the master, fix and range. For picture, inspect both files with `hotsplice --json inspect`, run `check-donor` and prepare a plan. Use the first displayed frame as index zero. For PCM, preview the exact channel map, sample range and new path with [`--dry-run`](docs/CLI.md#replace-pcm-audio).
