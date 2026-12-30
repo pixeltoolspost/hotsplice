@@ -21,7 +21,7 @@ import time
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mxf_reader import klvs
+from mxf_reader import klvs, property_offset
 
 BUILD, WORK, GROUP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
 BMX = Path(sys.argv[4]) if len(sys.argv) > 4 else None
@@ -516,6 +516,71 @@ def atom():
     refused("labels its clip-wrapped picture", "-i", master, "-patch", fix, "-at", 3, WORK / "none.mxf", output=WORK / "none.mxf")
     print(f"{sum(passed)} of {len(passed)} layouts passed in atom, one mislabelled writer refused")
     assert all(passed)
+    atom_clock()
+
+
+def atom_clock():
+    """OP-Atom keeps its timecode in the header alone. A clock that breaks the rule leaves frame numbers working."""
+    master, fix = bmx("a-clock", "dnxhd", "1237", "25", (), (), "01:00:00:00", (), "avid")
+    good, output = master.read_bytes(), WORK / "a-clock-output.mxf"
+    numeric = ("--duration", "1f", output)
+    ok(CLI, "splice", "-i", master, "-patch", fix, "--in", 3, *numeric)
+    repaired = output.read_bytes()
+    output.unlink()
+    ok(CLI, "splice", "-i", fix, "-patch", master, "--in", 0, "--source-in", 3, *numeric)
+    taken = output.read_bytes()
+    output.unlink()
+    items = list(klvs(good))
+    clocks = [i for i, item in enumerate(items) if item.key.endswith(bytes.fromhex("01011400"))]
+    assert clocks and property_offset(good, items[clocks[0]], 0x1502)
+    essence = max(items, key=lambda item: item.end - item.value)
+    space = items[items.index(essence) - 1]
+
+    def clock(tag, code, value):
+        def change(data):
+            data = bytearray(data)
+            for i in clocks:
+                struct.pack_into(code, data, property_offset(good, items[i], tag), value)
+            return bytes(data)
+        return change
+
+    ambiguous = "The MXF timecode is ambiguous. Use a zero-based frame."
+    rows = [("as written", None, lambda data: data), ("half the base", ambiguous, clock(0x1502, ">H", 12)),
+            ("no base", ambiguous, clock(0x1502, ">H", 0)), ("another base", ambiguous, clock(0x1502, ">H", 30)),
+            ("drop-frame flag at 25 fps", ambiguous, clock(0x1503, ">B", 1)), ("a start past midnight", ambiguous, clock(0x1501, ">Q", 25 * 86400))]
+    # A clip is one item for every frame, so nothing beside it could label them. The file is refused, as in 0.10.0.
+    def stamped(data):
+        pack = bytes.fromhex("060e2b34020501010d0103010401010083000039") + bytes([0x58]) + bytes(56)
+        length = space.value - space.start - 17
+        assert space.key[4:7] == b"\x01\x01\x01" and length
+        return (data[:space.start + 17] + (space.end - space.value - len(pack)).to_bytes(length, "big") +
+                data[space.value:space.end - len(pack)] + pack + data[space.end:])
+    master.write_bytes(stamped(good))
+    refused("clip wrapping needs a single picture KLV", "tc", master, "01:00:00:03")
+    print("PASS refused a system item beside a clip", flush=True)
+    for name, why, change in rows:
+        master.write_bytes(change(good))
+        label = ("--in", "01:00:00:03")
+        if why is None:
+            assert json.loads(ok(CLI, "--json", "tc", master, label[1]))["result"]["frame"] == 3
+            ok(CLI, "splice", "-i", master, "-patch", fix, *label, *numeric)
+            assert output.read_bytes() == repaired
+            output.unlink()
+            ok(CLI, "splice", "-i", fix, "-patch", master, "--in", 0, "--source-in", label[1], *numeric)
+            assert output.read_bytes() == taken
+            output.unlink()
+        else:
+            refused(why, "tc", master, label[1])
+            refused(why, "splice", "-i", master, "-patch", fix, *label, *numeric, output=output)
+            refused(why, "splice", "-i", fix, "-patch", master, "--in", 0, "--source-in", label[1], *numeric, output=output)
+            assert json.loads(ok(CLI, "--json", "inspect", master))["result"]["master_timecode_warning"] == why
+        ok(CLI, "splice", "-i", master, "-patch", fix, "--in", 3, *numeric)
+        assert output.read_bytes() == change(repaired), name
+        output.unlink()
+        ok(CLI, "splice", "-i", fix, "-patch", master, "--in", 0, "--source-in", 3, *numeric)
+        assert output.read_bytes() == taken, name
+        output.unlink()
+        print("PASS OP-Atom clock", name, flush=True)
 
 
 def package_ids(path):

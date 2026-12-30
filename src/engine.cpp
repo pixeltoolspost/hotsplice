@@ -196,12 +196,12 @@ bool clock_covers(const Movie& movie,uint64_t frame) {
 
 const char* timecode_warning(const Movie& movie) {
     const auto& picture=movie.tracks[Video];
+    if (movie.timecode_problem) return movie.timecode_problem;
     if (!picture.id || !movie.tracks[Timecode].id) return nullptr;
     if (!movie.linked_timecode)
         return "Master timecode is present but is not linked to the picture. The output retains this layout.";
     if (!has_picture_timecode(movie))
         return "Master timecode does not match the picture clock. The output retains both clocks.";
-    if (movie.timecode_problem) return movie.timecode_problem;
     if (movie.timecode_frames<picture.visible_samples())
         return "Master timecode does not cover every displayed frame. The output retains the existing coverage.";
     return nullptr;
@@ -515,10 +515,10 @@ uint64_t timecode_counter(const Track& track,TimecodePosition label) {
 }
 
 uint64_t frame_at_timecode(const Movie& movie,TimecodePosition label,int64_t slate_offset=0) {
+    if (movie.timecode_problem) throw std::runtime_error(movie.timecode_problem);
     if (!has_picture_timecode(movie))
         throw Failure(HOTSPLICE_INVALID_ARGUMENT,
                       "The master has no matching picture timecode. Use a zero-based frame with -at.");
-    if (movie.timecode_problem) throw std::runtime_error(movie.timecode_problem);
     const auto requested=int64_t(timecode_counter(movie.tracks[Timecode],label))-int64_t(movie.timecode);
     require(requested>=0 && clock_covers(movie,uint64_t(requested)),
             "The linked timecode does not cover this label in the master. Use a zero-based frame with -at.");
@@ -651,6 +651,7 @@ uint64_t editor_anchor(const Movie& movie,std::string_view text) {
         const auto position=parse_position(text,false);
         return position.timecode ? frame_at_timecode(movie,*position.timecode) : position.frame;
     }
+    if (movie.timecode_problem) throw std::runtime_error(movie.timecode_problem);
     if (!has_picture_timecode(movie))
         editor_error("This movie has no matching picture timecode. Use a zero-based frame.");
     text.remove_prefix(ndf ? 4 : 3);
@@ -2110,6 +2111,10 @@ void describe_mxf(Json& result,std::ostringstream& summary,const mxf::Inventory&
     if (media.timecode_base)
         summary<<"Timecode starts at frame "<<media.timecode_start<<", base "<<media.timecode_base
                <<(media.drop_frame ? ", drop frame" : ", non-drop frame")<<".\n";
+    if (media.timecode_problem) {
+        str(result,"master_timecode_warning",media.timecode_problem);
+        summary<<"Warning: "<<media.timecode_problem<<'\n';
+    }
 }
 
 Report inspect_movie(const std::string& path,const Movie& movie,bool include_identity,const Callbacks& callbacks) {
@@ -2183,7 +2188,6 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
             summary<<"The sound is in "<<count<<" separate file"<<(count==1 ? "" : "s")<<". Keep them with this picture file.\n";
         }
         if (movie.mxf->source_clock) summary<<"The timecode comes from the source tape reference.\n";
-        if (movie.mxf->ambiguous_clock) summary<<"The MXF timecode is ambiguous. Use a zero-based frame.\n";
         auto* reasons=json_object_new_array();
         set(layout,"retained_sound",reasons);
         unsigned number=0;

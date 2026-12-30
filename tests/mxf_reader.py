@@ -129,7 +129,13 @@ def malformed(binary, directory, data, entries, prores, prores_entries):
     clip = entry(entries, "01011100")
     change("source UMID", data, property_offset(data, clip, 0x1101), b"\xff", "picture reference")
     system = next(item for item in reversed(entries) if item.key.endswith(bytes.fromhex("04010100")) and item.end-item.value == 57)
-    change("late system item", data, system.value + 41, b"\x79", "system item timecode disagrees")
+    change("late system item", data, system.value + 6, b"\x79", "system item continuity count disagrees")
+    # A second clock that disagrees leaves the file readable, with a warning in either build.
+    damaged.write_bytes(data[:system.value + 41] + b"\x79" + data[system.value + 42:])
+    warning = "The MXF holds two timecodes and they disagree. Use a zero-based frame."
+    assert inspect(binary, damaged)["master_timecode_warning"] == warning
+    assert "Warning: " + warning in command(binary, "describe", damaged)
+    print("conflicting system timecode")
     unit = next(item for item in reversed(entries) if item.key.endswith(bytes.fromhex("15010c00")))
     change("late DNx end marker", data, unit.end - 1, b"\x00", "end marker")
     index = entry(entries, "01100100")

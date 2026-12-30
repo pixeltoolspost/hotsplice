@@ -100,7 +100,7 @@ struct Movie {
     uint32_t timecode{}, movie_scale{};
     uint64_t timecode_frames{};
     bool linked_timecode{};
-    const char* timecode_problem{}; // set when the linked timecode can't place or label a frame
+    const char* timecode_problem{}; // why an MXF's timecode can't place or label a frame, if it can't
     bool faststart{};
     std::shared_ptr<const mxf::Document> mxf; // set for an MXF programme
     Movie(const File& input,const Callbacks& callbacks,MovieUse use=MovieUse::Picture,

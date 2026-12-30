@@ -983,26 +983,41 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
         if (sound_key(key)) require(presented.contains(uint32_t(number(key,12,4))),"MXF sound element has no programme track.");
 }
 
-// The offset is where the file starts on a source tape's clock.
-void read_clock(const std::vector<TimelineTrack>& material,Rate edit_rate,uint64_t frames,uint64_t offset,Document& out) {
+// Timecode may place or label a picture only while all of this holds. Anything else leaves the file
+// usable by frame number, with a reason in Inventory::timecode_problem, which every use of timecode must respect.
+//
+// 1. The programme, or for one without a clock the tape it was cut from, has exactly one timecode
+//    track: unbroken, at the picture's rate, with a frame base, drop-frame flag and start that are
+//    valid for that rate.
+// 2. A content package has no system items, or it opens with one CP system metadata pack (ST 385)
+//    and may follow that with one package metadata set. Nothing else in it can hide a clock.
+// 3. Every pack and set has the one length its layout allows and holds exactly what it advertises.
+//    The same stamps are present in every package.
+// 4. Every stamp is an ST 12-1 timecode at a rate where that names one frame, and it names the
+//    frame the programme gives that picture.
+constexpr auto clock_ambiguous="The MXF timecode is ambiguous. Use a zero-based frame.";
+constexpr auto clock_disagrees="The MXF holds two timecodes and they disagree. Use a zero-based frame.";
+constexpr auto clock_unreadable="Hot/Splice can't read part of the MXF that may hold a second timecode. Use a zero-based frame.";
+constexpr auto clock_unchecked="Hot/Splice can't check the MXF timecode at this frame rate. Use a zero-based frame.";
+
+// Point 1. The offset is where the file starts on a source tape's clock. Returns why the clock is
+// unusable. A package without a timecode track leaves out.clock empty.
+const char* read_clock(const std::vector<TimelineTrack>& tracks,Rate edit_rate,uint64_t frames,uint64_t offset,Document& out) {
     const TimelineTrack* clock=nullptr;
-    for (const auto& track:material) {
+    for (const auto& track:tracks) {
         if (track.data!=Data::Timecode) continue;
-        // More than one programme clock, or one with breaks, cannot name a frame.
-        if (clock || !track.component || track.component->kind!=0x14) { out.ambiguous_clock=true; continue; }
-        if (!same_rate(track.edit_rate,edit_rate) || track.origin) { out.ambiguous_clock=true; continue; }
+        if (clock || !track.component || track.component->kind!=0x14 ||
+            !same_rate(track.edit_rate,edit_rate) || track.origin) return clock_ambiguous;
         clock=&track;
     }
-    if (!clock || out.ambiguous_clock) return;
+    if (!clock) return nullptr;
     const auto& fields=clock->component->fields;
     const auto first=integer(fields,0x1501,8),base=integer(fields,0x1502,2),drop=integer(fields,0x1503,1);
     const auto nominal=(uint64_t(edit_rate[0])+edit_rate[1]/2)/edit_rate[1];
-    require(drop<=1 && base && base<=120 &&
-            (!drop || (base%30==0 && same_rate(edit_rate,{uint32_t(base)*1000,1001}))),
-            "Invalid MXF timecode base or drop flag.");
+    if (!base || base>120 || base!=nominal || drop>1 ||
+        (drop && (base%30 || !same_rate(edit_rate,{uint32_t(base)*1000,1001})))) return clock_ambiguous;
     const auto day=base*86400-(drop ? base/15*1296 : 0);
-    require(first<day,"MXF start timecode exceeds one day.");
-    if (base!=nominal || offset>=day-first) { out.ambiguous_clock=true; return; }
+    if (first>=day || offset>=day-first) return clock_ambiguous;
     auto& track=out.clock;
     track.kind=Timecode;
     track.scale=edit_rate[0];
@@ -1019,75 +1034,87 @@ void read_clock(const std::vector<TimelineTrack>& material,Rate edit_rate,uint64
     const auto start=first+offset;
     out.timecode=uint32_t(start);
     out.timecode_frames=std::min(coverage,day-start);
+    return nullptr;
 }
 
-// The bits of an ST 12-1 stamp that name a frame: BCD digits, the drop-frame flag and, above
-// 30 fps, the mark for the second frame of a pair. The rest are colour frame and binary group flags.
-uint32_t label_bits(const Track& clock) {
-    const uint32_t field_mark=clock.nominal_fps<=30 ? 0 : clock.nominal_fps==50 ? 0x00000080 : 0x00800000;
-    return 0x3f7f7f3f | 0x40000000 | field_mark;
-}
-
-// CP system items repeat a clock and the package identity in every edit unit. They can contradict
-// the programme clock, so an item that can't be read or compared leaves that clock unconfirmed.
-void check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,Document& out) {
-    constexpr auto disagrees="The MXF holds two timecodes and they disagree. Use a zero-based frame.";
-    constexpr auto unreadable="Hot/Splice can't read part of the MXF that may hold a second timecode. Use a zero-based frame.";
-    constexpr auto unchecked="Hot/Splice can't check the MXF timecode at this frame rate. Use a zero-based frame.";
-    const auto& clock=out.clock;
-    const auto unconfirmed=[&](const char* why) { if (!out.timecode_problem) out.timecode_problem=why; };
-    if (std::ranges::none_of(out.elements,system_item)) return;
-    if (!system_item(out.elements.front())) {
-        if (clock.nominal_fps) unconfirmed(unreadable);
-        return;
-    }
+// Whether four ST 12-1 bytes name a frame of the clock. Only the BCD digits, the drop-frame flag
+// and, above 30 fps, the mark for the second frame of a pair do. The rest are colour frame and
+// binary group flags.
+bool names_frame(uint32_t stamp,const Track& clock,uint64_t frame) {
     const uint32_t base=clock.nominal_fps;
     const uint32_t skipped=clock.drop_frame ? base/15 : 0;
-    const uint64_t day=base*86400ull-skipped*1296;
+    frame%=base*86400ull-skipped*1296;
+    if (skipped) {
+        const auto block=base*600-9*skipped;
+        const auto remainder=frame%block;
+        frame+=9*skipped*(frame/block);
+        if (remainder>=skipped) frame+=skipped*((remainder-skipped)/(base*60-skipped));
+    }
+    const auto seconds=frame/base;
+    const auto expected=av_timecode_get_smpte({int(clock.scale),int(clock.delta)},clock.drop_frame,
+        int(seconds/3600),int(seconds/60%60),int(seconds%60),int(frame%base));
+    const uint32_t field_mark=base<=30 ? 0 : base==50 ? 0x00000080 : 0x00800000;
+    return !((stamp^expected)&(0x3f7f7f3f | 0x40000000 | field_mark));
+}
+
+constexpr UL system_pack{0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x01,0};
+constexpr UL package_set{0x06,0x0e,0x2b,0x34,0x02,0x43,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x02}; // then an item count
+constexpr size_t system_pack_bytes=57,umid_item_bytes=35;
+
+// Points 2 to 4. The two require calls are damage to the package itself and refuse the file.
+const char* check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,const Document& out) {
+    const auto count=std::ranges::count_if(out.elements,system_item);
+    if (!count) return nullptr;
+    if (!system_item(out.elements.front())) return clock_unreadable;
+    const auto& clock=out.clock;
+    const uint32_t base=clock.nominal_fps;
+    const bool one_frame=base<=30 || base==48 || base==50 || base==60;
+    // Only these two are understood. The bytes of any other item mean nothing here.
+    const bool has_pack=unversioned(out.elements[0])==system_pack;
+    const bool has_set=prefix(unversioned(out.elements[1]),package_set,15);
+    // Each package is one frame here: a clip-wrapped picture with any other item was refused earlier.
+    bool readable=has_pack && count==1+has_set;
+    bool agrees=true;
+    // The creation and user date and time stamps, each advertised by a bit in the first byte.
+    struct Stamp { size_t at; uint8_t bit; uint64_t seen{}; } stamps[]{{23,0x20},{40,0x10}};
     uint32_t first_count=0;
     for (size_t i=0;i<out.packages.size();++i) {
         callbacks.check();
         auto k=out.packages[i].first;
         const auto& system=scan.klvs[k];
-        const bool labelled=i<clock.samples;
-        if (system.value.size==57 && system.key[12]==4) {
-            const auto item=file.read(system.value.offset,57);
-            const auto count=uint32_t(number(item,5,2));
-            if (!i) first_count=count;
-            require(count==((first_count+i)&0xffff),"MXF system item continuity count disagrees.");
-            if (labelled && item[40]!=0x81) {
-                if (!all_zero(slice(item,40,17))) unconfirmed(unreadable);
-            } else if (labelled && base>30 && base!=48 && base!=50 && base!=60) {
-                // ST 12-1 encodes a frame pair plus a field mark at 48, 50 and 60 nominal fps.
-                // Its stamp cannot prove a label at higher rates.
-                unconfirmed(unchecked);
-            } else if (labelled) {
-                auto frame=(out.timecode+i)%day;
-                if (skipped) {
-                    const auto block=base*600-9*skipped;
-                    const auto remainder=frame%block;
-                    frame+=9*skipped*(frame/block);
-                    if (remainder>=skipped) frame+=skipped*((remainder-skipped)/(base*60-skipped));
-                }
-                const auto seconds=frame/base;
-                const auto expected=av_timecode_get_smpte({int(clock.scale),int(clock.delta)},clock.drop_frame,
-                    int(seconds/3600),int(seconds/60%60),int(seconds%60),int(frame%base));
-                if ((number(item,41,4)^expected)&label_bits(clock)) {
-                    // Up to 30 fps this has always refused the file. Faster files were never
-                    // compared, so frame numbers must keep working in them.
-                    require(base>30,"MXF system item timecode disagrees with the programme.");
-                    out.timecode_problem=disagrees;
+        if (has_pack && system.value.size==system_pack_bytes) {
+            const auto item=file.read(system.value.offset,system_pack_bytes);
+            const auto continuity=uint32_t(number(item,5,2));
+            if (!i) first_count=continuity;
+            require(continuity==((first_count+i)&0xffff),"MXF system item continuity count disagrees.");
+            // Error correction and control items are advertised here and never read.
+            if (item[0]&0x81) readable=false;
+            for (auto& stamp:stamps) {
+                const auto value=slice(item,stamp.at,17);
+                const bool advertised=item[0]&stamp.bit;
+                if (advertised!=!all_zero(value) || (advertised && value[0]!=0x81)) readable=false;
+                else if (advertised) {
+                    ++stamp.seen;
+                    if (base && one_frame) agrees&=names_frame(uint32_t(number(value,1,4)),clock,uint64_t(out.timecode)+i);
                 }
             }
-        } else if (labelled) unconfirmed(unreadable);
-        while (fill(scan.klvs[++k].key)) {}
-        const auto& package=scan.klvs[k];
-        if (system_item(package.key) && package.value.size==35) {
-            const auto item=file.read(package.value.offset,35);
-            if (item[0]==0x83 && number(item,1,2)==32)
-                require(equal(slice(item,3,32),source_umid),"MXF system item source package UMID mismatch.");
+        } else readable=false;
+        if (has_set) {
+            while (fill(scan.klvs[++k].key)) {}
+            const auto& package=scan.klvs[k];
+            const auto items=package.key[15];
+            if (package.value.size==umid_item_bytes) {
+                const auto item=file.read(package.value.offset,umid_item_bytes);
+                const bool umid=item[0]==0x83 && number(item,1,2)==32;
+                if (umid) require(equal(slice(item,3,32),source_umid),"MXF system item source package UMID mismatch.");
+                readable&=umid && items==1;
+            } else readable&=!package.value.size && !items;
         }
     }
+    if (!agrees) return clock_disagrees;
+    for (const auto& stamp:stamps) readable&=!stamp.seen || stamp.seen==out.packages.size();
+    if (!readable) return clock_unreadable;
+    return !one_frame && (stamps[0].seen || stamps[1].seen) ? clock_unchecked : nullptr;
 }
 
 bool stream_is_aligned(const Scan& scan,const Regions& regions,uint32_t sid,bool& has_fill) {
@@ -1260,18 +1287,20 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
             out.linked.push_back({Bytes(package.begin(),package.end()),uint32_t(integer(reference,0x1102,4)),track.edit_rate,track.duration});
         }
     if (!out.clip_wrapped) read_sounds(scan,graph,root,programme,stored,source_umid,edit_rate,out);
-    read_clock(programme,edit_rate,frames,0,out);
+    auto problem=read_clock(programme,edit_rate,frames,0,out);
     // Atom files often keep their clock on the tape package that the file package starts within.
-    if (!out.ambiguous_clock && !out.clock.nominal_fps && file_picture->component->kind==0x11) {
+    if (!problem && !out.clock.nominal_fps && file_picture->component->kind==0x11) {
         const auto& origin=file_picture->component->fields;
         const auto umid=field(origin,0x1101,32);
         const auto tape=umids.find(Bytes(umid.begin(),umid.end()));
         if (tape!=umids.end() && tape->second!=source && tape->second!=material) {
-            read_clock(timeline(graph,*tape->second),edit_rate,frames,integer(origin,0x1201,8),out);
+            problem=read_clock(timeline(graph,*tape->second),edit_rate,frames,integer(origin,0x1201,8),out);
             out.source_clock=out.clock.nominal_fps!=0;
         }
     }
-    check_system_items(file,callbacks,scan,source_umid,out);
+    const auto system_problem=check_system_items(file,callbacks,scan,source_umid,out);
+    // Without a clock there is nothing for the system items to contradict.
+    facts.timecode_problem=problem || !out.clock.nominal_fps ? problem : system_problem;
     add_retained_tracks(scan,regions,sid,out);
     const auto programme_umid=field(*material,0x4401,32);
     out.programme.assign(programme_umid.begin(),programme_umid.end());

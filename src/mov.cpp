@@ -1295,11 +1295,11 @@ void Movie::load_mxf(const Callbacks& callbacks,hotsplice_phase phase) {
         const bool first=sound.track.kind==Audio && !tracks[Audio].id;
         add(std::move(sound.track),first ? size_t(Audio) : tracks.size());
     }
+    timecode_problem=document->facts.timecode_problem;
     if (document->clock.nominal_fps) {
         add(document->clock,Timecode);
         timecode=document->timecode;
         timecode_frames=document->timecode_frames;
-        timecode_problem=document->timecode_problem;
         linked_timecode=true;
     }
     for (const auto& track:document->retained) add(track,tracks.size());
