@@ -36,7 +36,7 @@ Post production has become hard enough. I'm Jason Bowdach, and I designed Hot/Sp
 
 The [install guide](docs/INSTALL.md) has every step, including how to update and uninstall. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.1/SHA256SUMS).
 
-**New in 0.10.1:** Hot/Splice won't use an MXF's timecode to place a fix when the file's timecodes disagree or can't be checked, or when the label falls outside the timecode track. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
+**New in 0.10.1:** Hot/Splice won't use an MXF's timecode to place a fix when the file's timecode track and stamps disagree or can't be checked, or when the label falls outside the timecode track. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
 
 Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](NOTICE).
 

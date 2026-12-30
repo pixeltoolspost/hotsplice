@@ -2,12 +2,14 @@
 
 ## v0.10.1 — MXF timecode checks (2026-12-29)
 
-- Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecodes disagree.
-- Above 30 fps, Hot/Splice now compares an MXF's timecode track with the timecode stamps stored beside the pictures. If they disagree, you can't use timecode to place a fix, find a frame or choose where a fix starts. Up to 30 fps, a disagreement still refuses the whole file, as in 0.10.0.
-- MXF timecode is also refused when Hot/Splice can't read the data that may hold those stamps. At 100, 119.88 and 120 fps, it's refused in any file that has stamps, because Hot/Splice can't check them. The timecode in these files may be right.
-- In the MXF files above that aren't refused outright, `describe` and frame numbers still work, with a warning about the timecode. If you saved a plan for one of them in 0.10.0, make it again.
+- Fixed MXF fixes placed by timecode landing on the wrong frame when the file's timecode track disagrees with the timecode stamps stored beside its pictures.
+- Hot/Splice now uses an MXF's timecode only if every stamp beside the pictures matches the timecode track. If any stamp disagrees, or Hot/Splice can't read all the data that may hold one, you can't use timecode to place a fix, find a frame or choose where a fix starts. An MXF with no stamps still uses its timecode track.
+- Above 60 fps, timecode is refused in any MXF that has stamps, because Hot/Splice can't check them.
+- These refusals can include files whose timecode is right. `describe` and frame numbers still work in them, with a warning. A plan saved for one of them in 0.10.0 may be refused as out of date. Make it again.
+- MXF files up to 30 fps whose stamps disagree with the timecode track are no longer refused outright. You can fix them by frame number.
+- Hot/Splice doesn't compare other timecode an MXF may carry, such as timecode in ancillary data or a second timecode track in the file's source information.
 - Fixed MXF timecode being accepted after the end of the timecode track. Those labels are now refused.
-- Fixed MXF files up to 30 fps being refused as damaged over timecode flags that don't change the frame.
+- Fixed MXF files up to 30 fps being refused over timecode flags that don't change the frame.
 - Batch lists, fix lists and saved plans that repeat a field are now refused before any fix runs. They must also be standard JSON, so single-quoted text is refused. AI requests that repeat a field are refused too.
 - Fixed links to the install and repair guides in the downloads.
 
