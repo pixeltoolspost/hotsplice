@@ -14,7 +14,7 @@ Hot/Splice™ can replace pictures or PCM sound in a finished MXF master and wri
 | DNxHR | LB, SQ, HQ, HQX and 444. A 444 fix has to match the master's color model, RGB or YCbCr. |
 | ProRes | 422 Proxy, LT, 422, HQ, 4444 and 4444 XQ, in OP1a. |
 | Sound | PCM repairs in OP1a at 16, 24 or 32 bits. |
-| Timecode | Drop-frame and non-drop. You can place a fix by timecode or by frame number. Use a frame number if Hot/Splice says the MXF's timecode disagrees, is ambiguous, or can't be read or checked. A fix of a few frames from Resolve at 59.94 fps can show that warning. The splice still works, because timecode comes from the master. |
+| Timecode | Drop-frame and non-drop. You can place a fix by timecode or by frame number. Use a frame number if Hot/Splice says the MXF's timecode disagrees, is ambiguous, or can't be read or checked. Above 30 fps, a file with only one frame, or a few frames from Resolve, can show that warning. The splice still works, because timecode comes from the master. |
 
 Tests use files from DaVinci Resolve 21.2.2, FFmpeg and BBC bmx, Media Composer 24.2 (OP-Atom) and Adobe Media Encoder 9, plus one sample each from Premiere Pro and Compressor. Repaired Resolve OP1a files were imported back into Resolve 21.2.2 and read the same as their masters. No other editing system has been tested that way, so test one of yours first.
 

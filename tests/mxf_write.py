@@ -1060,11 +1060,45 @@ def clock_resolve():
         print("PASS Resolve timecode", rate, start, flush=True)
 
 
+def clock_single():
+    """One stamp above 30 fps can be one frame's in the standard form and another's in Resolve's. Then it names neither."""
+    for rate, base, drop in (("48", 48, False), ("50", 50, False), ("60000/1001", 60, False), ("60000/1001", 60, True), ("60", 60, False)):
+        text = lambda label: ("%02d:%02d:%02d" + (";" if drop else ":") + "%02d") % label
+        donor = encode("single-fix.mxf", 4, rate, text((1, 0, 0, 0)), fix=True)
+        for count in (1, 2):
+            original = encode(f"single-{count}.mxf", count, rate, text((1, 0, 0, 0))).read_bytes()
+            for frame in (0, 1, 2, 3, 38, base - 2, base - 1):
+                names = [(1, 0, (frame + i) // base, (frame + i) % base) for i in range(count)]
+                stamps, label = [smpte(name, base, drop) for name in names], text(names[0])
+                # Resolve writes these bytes for the frame whose number is half of this one, and for the one 40 later.
+                resolve = [n for n in range(base) if counted((1, 0, 0, n), base, drop) == stamps[0]]
+                assert bool(set(resolve) - {frame}) == (frame % 2 == 0), (frame, resolve)
+                master = write("single-master.mxf", stamped(original, stamps, first_frame(names[0], base, drop)))
+                seen = json.loads(ok(CLI, "--json", "inspect", master))["result"]
+                output = WORK / "single-out.mxf"
+                cut = ("--duration", "1f", "--full-decode", output)
+                if count == 1 and frame % 2 == 0:
+                    assert seen.get("master_timecode_warning") == AMBIGUOUS, (rate, label, seen)
+                    refused(AMBIGUOUS, "tc", master, label, status=3)
+                    refused(AMBIGUOUS, "splice", "-i", master, "-patch", donor, "--in", label, *cut, status=3, output=output)
+                    refused(AMBIGUOUS, "splice", "-i", donor, "-patch", master, "--in", "0", "--source-in", label, *cut,
+                            status=3, output=output)
+                else:
+                    assert "master_timecode_warning" not in seen, (rate, count, label, seen)
+                    assert json.loads(ok(CLI, "--json", "tc", master, label))["result"]["frame"] == 0
+                ok(CLI, "splice", "-i", master, "-patch", donor, "--in", "0", *cut)
+                assert coded_pictures(output) == coded_pictures(donor)[:1] + coded_pictures(master)[1:]
+                output.unlink()
+        for path in WORK.glob("single*.mxf"):
+            path.unlink()
+        print("PASS one-frame timecode", rate, "drop" if drop else "non-drop", flush=True)
+
+
 def clock_readings():
     """Every start in a second against every start the programme can state there, in both forms and at three lengths.
 
-    The expected outcome comes from listing all clocks whose stamps are these: the standard form decides by itself, and
-    Resolve's form is used only when a single clock could have written it."""
+    The expected outcome comes from listing all clocks whose stamps are these, in either form. Timecode is used only
+    when every one of them is the programme's."""
     for rate, drop in (("48", False), ("50", False), ("60", False), ("60000/1001", True)):
         base = -(-int(rate.split("/")[0]) // int((rate + "/1").split("/")[1]))
         second = (0, 1, 0) if drop else (1, 0, 5)  # the first second of a drop-frame minute has no frames 0 to 3
@@ -1086,7 +1120,7 @@ def clock_readings():
                     for stated in range(size):
                         near = stated == true or (stated - true) in (1, -1, 2, 40, -40, true + lowest) or not (stated * 7 + true) % 11
                         if near:
-                            good = forms[smpte][stated] == stamps or (forms[counted][stated] == stamps and others == {stated})
+                            good = others == {stated}
                             jobs.append((form is counted, true, stated, stamps, good))
             assert any(job[4] for job in jobs if job[0]) and (count > 1 or any(not job[4] and job[1] == job[2] for job in jobs if job[0]))
 
@@ -1274,7 +1308,7 @@ GROUPS = {
     "2997ndf": lambda: positive("30000/1001", "00:00:59:25", ("00:01:00:00", 5)),
     "negatives": negatives, "forged": forged, "trace": trace, "long": long, "agent": agent,
     "clock-coverage": clock_coverage, "clock-offset": clock_offset, "clock-flags": clock_flags, "clock-sound": clock_sound,
-    "clock-resolve": clock_resolve, "clock-readings": clock_readings,
+    "clock-resolve": clock_resolve, "clock-readings": clock_readings, "clock-single": clock_single,
     "clock-25": lambda: clock_table("25", "01:00:00:00", "01:00:00:03"),
     "clock-48": lambda: clock_table("48", "01:00:00:00", "01:00:00:03"),
     "clock-50": lambda: clock_table("50", "01:00:00:00", "01:00:00:03"),

@@ -1011,9 +1011,10 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
 //    rate decides which bit marks the second frame of a pair.
 // 5. Every stamp is an ST 12-1 timecode at a rate where that names one frame, and it names the
 //    frame the programme gives that picture. Above 30 fps Resolve writes a plain count instead, with
-//    the tens digit cut to two bits. That form is used when all stamps have it, they name the
-//    programme's frames, and no other clock could have written them. In both forms the hour may
-//    count on past 23 where the programme crosses midnight, as Resolve writes it.
+//    the tens digit cut to two bits, and stamps in that form are used too. In both forms the hour
+//    may count on past 23 where the programme crosses midnight, as Resolve writes it.
+// 6. No other clock, in either form, could have written the same stamps. Two frames in a row always
+//    settle the standard form, because one of them has the mark for the second frame of a pair.
 //
 // Other timecode, such as in ancillary data or the file package's own track, isn't compared.
 constexpr auto clock_ambiguous="The MXF timecode is ambiguous. Use a zero-based frame.";
@@ -1111,7 +1112,7 @@ constexpr UL system_pack{0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0,0x0d,0x01,0x03,0x0
 constexpr UL package_set{0x06,0x0e,0x2b,0x34,0x02,0x43,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x02}; // then an item count
 constexpr size_t system_pack_bytes=57,umid_item_bytes=35;
 
-// Points 2 to 5. The two require calls are damage to the package itself and refuse the file.
+// Points 2 to 6. The two require calls are damage to the package itself and refuse the file.
 const char* check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,const Document& out) {
     const auto count=std::ranges::count_if(out.elements,system_item);
     if (!count) return nullptr;
@@ -1125,14 +1126,14 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
     // Each package is one frame here: a clip-wrapped picture with any other item was refused earlier.
     bool readable=has_pack && count==1+has_set;
     bool rate_known=true;
-    // The clocks that could have written the stamps, by their distance from the programme's. The first
-    // two are the programme's own. A plain count leaves out 40 frames of its tens digit, and a single
-    // one may also be the first half of a pair, which has twice the number the digits show.
+    // The clocks that could have written the stamps, by the frame each gives the first picture. The first
+    // two are the programme's own. A plain count leaves out 40 frames of its tens digit, and the digits
+    // of a single one may also be a standard stamp's, which are half its frame number.
     const uint64_t start=out.timecode,day=base ? frames_in_day(clock) : 0;
     const auto shown=base ? label_number(clock,start)%base : 0;
     struct Reading { uint64_t first; StampForm form; bool fits=true; } readings[]{
         {start,StampForm::Pairs},{start,StampForm::Count},{start+40,StampForm::Count},{start<40 ? start+day-40 : start-40,StampForm::Count},
-        {start+2*(shown%40)-shown,StampForm::Pairs}};
+        {start+2*(shown%40)-shown,StampForm::Pairs},{start-shown+shown/2,StampForm::Count},{start-shown+shown/2+40,StampForm::Count}};
     const auto programme_rate=package_rate({clock.scale,clock.delta});
     // The creation and user date and time stamps, each advertised by a bit in the first byte.
     struct Stamp { size_t at; uint8_t bit; uint64_t seen{}; } stamps[]{{23,0x20},{40,0x10}};
@@ -1174,13 +1175,12 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
         }
     }
     if (!rate_known) return clock_ambiguous;
-    const bool standard=readings[0].fits;
-    if (!standard && !readings[1].fits) return clock_disagrees;
+    if (!readings[0].fits && !readings[1].fits) return clock_disagrees;
     for (const auto& stamp:stamps) readable&=!stamp.seen || stamp.seen==out.packages.size();
     if (!readable) return clock_unreadable;
-    if (!standard && std::any_of(readings+2,std::end(readings),[](const Reading& other) { return other.fits; }))
-        return clock_ambiguous;
-    return !one_frame && (stamps[0].seen || stamps[1].seen) ? clock_unchecked : nullptr;
+    if (!base || (!stamps[0].seen && !stamps[1].seen)) return nullptr;
+    if (!one_frame) return clock_unchecked;
+    return std::ranges::any_of(readings,[&](const Reading& other) { return other.fits && other.first!=start; }) ? clock_ambiguous : nullptr;
 }
 
 bool stream_is_aligned(const Scan& scan,const Regions& regions,uint32_t sid,bool& has_fill) {

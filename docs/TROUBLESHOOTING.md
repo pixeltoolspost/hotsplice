@@ -46,7 +46,7 @@ If the settings look the same and it's still refused, export the fix from the ap
 | `Master timecode does not cover every displayed frame.` | The master's timecode stops before the picture does. Use a frame number after that point. |
 | `The MXF holds two timecodes and they disagree.` | The timecode track and the stamps beside the pictures give different times, and Hot/Splice can't tell which is right. Find the frame by eye and place the fix by frame number, or export the file again. |
 | `Hot/Splice can't read part of the MXF that may hold a second timecode.` | The timecode may be right, but Hot/Splice can't confirm it. Place the fix by frame number. |
-| `The MXF timecode is ambiguous.` | The MXF has more than one timecode track, its timecode doesn't fit its frame rate, or the stamps beside its pictures don't say which rate they were written for. Place the fix by frame number. |
+| `The MXF timecode is ambiguous.` | The MXF has more than one timecode track, its timecode doesn't fit its frame rate, the stamps beside its pictures don't say which rate they were written for, or they could name more than one frame. That happens with a single frame above 30 fps. Place the fix by frame number. |
 | `Hot/Splice can't check the MXF timecode at this frame rate.` | This happens above 60 fps. The timecode may be right. Place the fix by frame number. |
 
 ## Sound
