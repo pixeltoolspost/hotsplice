@@ -1,18 +1,42 @@
-Hot/Splice™ (by PixelTools)
+Hot/Splice(TM) by PixelTools
 Copyright (C) 2026 Bowdacious Media LLC
 
-Hot/Splice is free and open source software under GPL-3.0-only.
-That license covers the code. The PixelTools names and logos and the artwork in docs/art are outside that grant. The incorporated Spring stills retain their CC BY 4.0 license. See docs/art/SOURCES.md.
+NO WARRANTY
+
+Hot/Splice is free and open source under the GNU General Public License, version 3 only (GPL-3.0-only).
+
+It is provided "as is", without warranty of any kind, express or implied. You use it at your own risk. To the extent the law allows, PixelTools (Bowdacious Media LLC) and anyone else who shares it under the license are not liable for any loss or damage from using it or from being unable to use it.
+
+Sections 15 to 17 of the license have the full terms. This notice adds no conditions to the license. If the two differ, the license applies.
+
+BEFORE YOU DELIVER
+
+Keep your original master. Open every new file in your own editing and QC tools before delivery, and watch and listen to both joins.
+
+Hot/Splice's checks show what was copied from your master and your fix. They can't tell you that the fix is right or that the file meets a delivery spec.
+
+AI AGENTS
+
+If an AI agent prepares a fix, review it and approve it yourself. An agent's approval or a message in a chat doesn't replace yours.
+
+CODECS AND PATENTS
+
+PixelTools does not grant or imply a license to anyone else's patents, including patents on codecs and file formats. You may need a license from the patent owner, depending on where you are and how you use the files. This takes nothing away from the rights the GPL gives you.
+
+TRADEMARKS
+
+Apple, Mac, macOS, ProRes, QuickTime and Touch ID are trademarks of Apple Inc. Avid, DNxHD, DNxHR and Media Composer are trademarks of Avid Technology, Inc. GoPro and CineForm are trademarks of GoPro, Inc. FFmpeg is a trademark of Fabrice Bellard. XDCAM is a trademark of Sony. AVC-Intra is a trademark of Panasonic. DaVinci Resolve is a trademark of Blackmagic Design. Adobe and Premiere are trademarks of Adobe. Windows, Windows Hello and PowerShell are trademarks of Microsoft. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Ubuntu is a trademark of Canonical Ltd. GitHub is a trademark of GitHub, Inc. Claude is a trademark of Anthropic. Codex is a trademark of OpenAI. Other names belong to their owners.
+
+These names only show which formats, systems and tools the text is about. PixelTools is not affiliated with, endorsed by, sponsored by or certified by these companies.
+
+NAMES AND ARTWORK
+
+The license covers the code. The PixelTools names and logos and the artwork in docs/art are outside that grant.
+
+The artwork uses stills from Spring by Blender Studio, (C) Blender Foundation, cloud.blender.org/spring, under CC BY 4.0 (creativecommons.org/licenses/by/4.0). PixelTools cropped, resized and composited them. No endorsement is implied. The stills keep their CC BY 4.0 license. See docs/art/SOURCES.md in the source.
+
+OTHER SOFTWARE
+
+Hot/Splice uses libraries from the FFmpeg project (ffmpeg.org) under the LGPL version 3 or later. See THIRD_PARTY_LICENSES.md for these and the other included components.
 
 Outside code contributions are not being accepted yet.
-See THIRD_PARTY_LICENSES.md for notices about included dependencies.
-
-No warranty
-
-Hot/Splice is free, open source software under the GNU General Public License v3. It is provided “as is”, without warranty of any kind, express or implied. Use it at your own risk. Keep your original master and check every new file before you deliver it. To the extent the law allows, PixelTools (Bowdacious Media LLC) is not liable for any loss or damage from its use.
-
-Trademarks
-
-Apple, Mac, macOS, ProRes and QuickTime are trademarks of Apple Inc. Windows and PowerShell are trademarks of Microsoft. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Ubuntu is a trademark of Canonical Ltd. GitHub is a trademark of GitHub, Inc. FFmpeg is a trademark of Fabrice Bellard. DNxHD and DNxHR are trademarks of Avid Technology, Inc. CineForm is a trademark of GoPro, Inc. XDCAM is a trademark of Sony. AVC-Intra is a trademark of Panasonic. Other names belong to their owners.
-
-PixelTools is not affiliated with, endorsed by or sponsored by these companies.

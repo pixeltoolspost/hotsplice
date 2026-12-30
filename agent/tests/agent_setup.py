@@ -88,6 +88,28 @@ with tempfile.TemporaryDirectory(prefix="hotsplice-setup-") as scratch:
 
         smoke_clients(project, env, Path(sys.argv[2]).resolve())
 
+    # Running setup again replaces its own entries, repairs a deleted one and keeps the other clients.
+    skill = project / ".claude/skills/hotsplice/SKILL.md"
+    skill.unlink()
+    before = {path: path.read_bytes() for path in (claude, desktop, codex, context)}
+    confirm([*command, "setup", "--clients", "claude"], rb"Type (INSTALL [A-Z0-9]+) to install", env=env)
+    assert skill.exists() and {path: path.read_bytes() for path in before} == before
+    assert subprocess.run([*command, "doctor"], env=env, capture_output=True).returncode == 0
+
+    # Claude Desktop holds one folder. A second one must not look connected.
+    other = base / "other"
+    other.mkdir()
+    elsewhere = [sys.executable, str(ENTRY), "--root", str(other), "--state", str(base / "other-state"), "--hotsplice", str(BINARY)]
+    taken = subprocess.run([*elsewhere, "setup", "--clients", "desktop", "--desktop-config", str(desktop)],
+                           env=env, capture_output=True, text=True)
+    assert taken.returncode == 1 and str(project) in taken.stderr and "uninstall" in taken.stderr, taken
+    assert desktop.read_bytes() == before[desktop] and not (base / "other-state").exists()
+
+    # A new terminal opens in the home folder, so this is the first mistake people make.
+    at_home = subprocess.run([sys.executable, str(ENTRY), "--root", str(base), "--hotsplice", str(BINARY), "doctor"],
+                             env={**env, "USERPROFILE": str(base)}, capture_output=True, text=True)
+    assert at_home.returncode == 1 and "folder of their own" in at_home.stderr, at_home
+
     data = json.loads(claude.read_text())
     data["mcpServers"]["added_after_setup"] = {"command": "test2"}
     claude.write_text(json.dumps(data))

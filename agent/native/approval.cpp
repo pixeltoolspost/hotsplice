@@ -3,6 +3,7 @@
 
 #include <json-c/json.h>
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <limits>
@@ -83,11 +84,114 @@ std::string path(Value body, const char* name) {
     return std::string(value);
 }
 
-std::string review(std::string_view statement) {
+std::string color_note(Value picture) {
+    Value unused = nullptr;
+    if (!json_object_object_get_ex(picture, "chroma", &unused)) return {};
+    const auto chroma = str(picture, "chroma");
+    if (chroma != "RGB 4:4:4" && chroma != "YCbCr 4:4:4") return {};
+    return "\n\nColor\n" + std::string(chroma);
+}
+
+std::string mxf_details(Value native) {
+    constexpr std::array prores{"ProRes 422 Proxy", "ProRes 422 LT", "ProRes 422", "ProRes 422 HQ", "ProRes 4444", "ProRes 4444 XQ"};
+    const auto picture = field(native, "picture", json_type_object);
+    const auto container = str(picture, "container"), codec = str(picture, "codec");
+    if (str(native, "identity_policy") != "preserve_master" || str(native, "picture_repair_support") != "beta"
+        || !((container == "MXF OP1a" && str(picture, "wrapping") == "frame")
+             || (container == "MXF OP-Atom" && str(picture, "wrapping") == "clip"))) invalid();
+    std::string encoding, color;
+    Value unused = nullptr;
+    if (!json_object_object_get_ex(picture, "cid", &unused)) {
+        if (std::ranges::find(prores, codec) == prores.end()) invalid();
+        encoding = codec;
+    } else {
+        const auto cid = json_object_get_int64(field(picture, "cid", json_type_int));
+        const auto depth = json_object_get_int64(field(picture, "bit_depth", json_type_int));
+        const std::string family = cid >= 1270 ? "DNxHR" : "DNxHD";
+        if (cid < 1235 || cid > 1274 || !codec.starts_with(family + " ") || (depth != 8 && depth != 10 && depth != 12)) invalid();
+        encoding = family + ", CID " + std::to_string(cid) + ", " + std::to_string(depth) + "-bit";
+        if (json_object_object_get_ex(picture, "container_bit_depth", &unused)) {
+            if (cid < 1272 || depth != 8 || json_object_get_int64(field(picture, "container_bit_depth", json_type_int)) != 12) invalid();
+            encoding += " (MXF label says 12-bit)";
+        }
+        color = color_note(picture);
+    }
+    std::string linked;
+    if (json_object_object_get_ex(native, "linked_files", &unused)) {
+        const auto count = json_object_array_length(field(native, "linked_files", json_type_array));
+        if (container != "MXF OP-Atom" || !count) invalid();
+        linked = "\n\nLinked sound\nFiles kept as they are: " + std::to_string(count);
+    }
+    return "\n\nFormat\n" + std::string(container) + ", " + encoding + "\n\nIdentity\nPreserve the master movie identity"
+        + color + linked + "\n\nSupport\nBeta. Check the result in your editing system before delivery.";
+}
+
+std::string master_warning(Value native) {
+    Value warning = nullptr;
+    if (!json_object_object_get_ex(native,"master_timecode_warning",&warning)) return {};
+    return "\n\nMaster warning\n"+path(native,"master_timecode_warning");
+}
+
+std::int64_t index(Value object,const char* name) {
+    const auto number=json_object_get_int64(field(object,name,json_type_int));
+    if (number<0 || number>=(std::int64_t{1}<<53)) invalid();
+    return number;
+}
+
+std::string inclusive(std::int64_t first,std::int64_t end) {
+    if (end<=first) invalid();
+    return std::to_string(first)+" to "+std::to_string(end-1);
+}
+
+std::string review_many(Value body,Value native) {
+    if (index(native,"version")!=4) invalid();
+    const auto edits=field(native,"edits",json_type_array);
+    if (json_object_array_length(edits)<2 || json_object_array_length(edits)>32) invalid();
+    auto result="Master\n"+path(field(native,"master",json_type_object),"path");
+    for (size_t i=0;i<json_object_array_length(edits);++i) {
+        const auto edit=json_object_array_get_idx(edits,i);
+        result+="\n\nFix "+std::to_string(i+1)+" donor\n"+path(field(edit,"donor",json_type_object),"path")+"\n";
+        const auto kind=str(edit,"kind");
+        if (kind=="picture") {
+            const auto first=index(edit,"first"),end=index(edit,"end"),source=index(edit,"donor_first");
+            result+="Master frames "+inclusive(first,end)+" | Donor frames "+inclusive(source,source+end-first);
+        } else if (kind=="audio") {
+            const auto tracks=field(edit,"tracks",json_type_array);
+            if (!json_object_array_length(tracks)) invalid();
+            for (size_t j=0;j<json_object_array_length(tracks);++j) {
+                const auto track=json_object_array_get_idx(tracks,j);
+                const auto first=index(track,"first_sample"),end=index(track,"end_sample_exclusive");
+                const auto source=index(track,"donor_first_sample");
+                result+="PCM master track "+std::to_string(index(track,"master_track"))+" samples "+inclusive(first,end)+
+                        " | Donor samples "+inclusive(source,source+end-first)+"\n";
+                const auto routes=field(track,"routes",json_type_array);
+                if (!json_object_array_length(routes)) invalid();
+                for (size_t k=0;k<json_object_array_length(routes);++k) {
+                    const auto route=json_object_array_get_idx(routes,k);
+                    result+="  Channel "+std::to_string(index(route,"master_channel"))+" from donor track "+
+                            std::to_string(index(route,"donor_track"))+" channel "+
+                            std::to_string(index(route,"donor_channel"))+"\n";
+                }
+            }
+        } else invalid();
+    }
+    return result+"\n\nOutput\n"+path(body,"destination")+"\n\nCLI\n"+path(body,"cli")+master_warning(native)+"\n\nVerify\n"+
+        (json_object_get_boolean(field(body,"full_decode",json_type_boolean)) ? "Every picture" :
+            "Exact media and the picture fixes and their adjacent frames");
+}
+
+struct Review {
+    std::string details;
+    bool multiple;
+};
+
+Review review(std::string_view statement) {
     const auto signed_plan = parse(statement);
-    if (str(signed_plan.get(), "purpose") != "HotSplice picture approval v1") invalid();
+    const auto purpose=str(signed_plan.get(),"purpose");
     const auto body = parse(str(signed_plan.get(), "body"));
     const auto native = parse(str(field(body.get(), "native", json_type_object), "plan_text"));
+    if (purpose=="HotSplice multi-fix approval v1") return {review_many(body.get(),native.get()),true};
+    if (purpose!="HotSplice picture approval v1") invalid();
     const auto first = json_object_get_int64(field(native.get(), "first", json_type_int));
     const auto end = json_object_get_int64(field(native.get(), "end", json_type_int));
     const auto donor_first = json_object_get_int64(field(native.get(), "donor_first", json_type_int));
@@ -115,13 +219,67 @@ std::string review(std::string_view statement) {
         range += "  |  " + std::string(start) + " to " + std::string(finish);
     else if (!start.empty()) range += "  |  Starts at " + std::string(start);
     else if (!finish.empty()) range += "  |  Ends at " + std::string(finish);
-    return "Master\n" + path(field(native.get(), "master", json_type_object), "path")
+    std::string picture_details;
+    const auto version = json_object_get_int64(field(native.get(), "version", json_type_int));
+    if (version < 1 || version > 5 || version == 4) invalid();
+    if (version == 5) {
+        picture_details = mxf_details(native.get());
+    } else if (version == 3) {
+        const auto picture = field(native.get(), "picture", json_type_object);
+        const auto tag = str(picture, "sample_entry");
+        const auto depth = json_object_get_int64(field(picture, "bit_depth", json_type_int));
+        if (str(picture, "container") != "QuickTime MOV"
+            || str(native.get(), "identity_policy") != "preserve_master") invalid();
+        std::string encoding;
+        if (tag == "CFHD") {
+            const auto chroma = str(picture, "chroma");
+            const bool alpha = json_object_get_boolean(field(picture, "alpha", json_type_boolean));
+            Value unused = nullptr;
+            if (str(picture, "codec") != "CineForm" || json_object_object_get_ex(picture, "cid", &unused))
+                invalid();
+            if (depth == 10 && chroma == "4:2:2" && !alpha) {
+                if (json_object_object_get_ex(picture, "pixel_format", &unused)) invalid();
+                encoding = "CineForm 4:2:2";
+            } else if (depth == 12 && chroma == "4:4:4") {
+                const auto pixel = str(picture, "pixel_format");
+                if (pixel != (alpha ? "RGBA" : "RGB")) invalid();
+                encoding = "CineForm " + std::string(pixel);
+            } else invalid();
+        } else {
+            const auto cid = json_object_get_int64(field(picture, "cid", json_type_int));
+            if ((tag != "AVdn" && tag != "AVdh") || cid < 1235 || cid > 1274 || (depth != 8 && depth != 10 && depth != 12))
+                invalid();
+            encoding = std::string(tag == "AVdn" ? "DNxHD" : "DNxHR") + ", CID " + std::to_string(cid);
+        }
+        std::string label;
+        Value container_depth = nullptr;
+        if (json_object_object_get_ex(picture, "container_bit_depth", &container_depth)) {
+            if (tag != "AVdh" || !json_object_is_type(container_depth, json_type_int)) invalid();
+            const auto labeled = json_object_get_int64(container_depth);
+            if (!(labeled == 12 && (depth == 8 || depth == 10)) && !(labeled == 10 && depth == 12)) invalid();
+            label = " (MOV label says " + std::to_string(labeled) + "-bit)";
+        }
+        picture_details = "\n\nFormat\nQuickTime MOV, " + encoding + ", " + std::to_string(depth) + "-bit" + label
+            + "\n\nIdentity\nPreserve the master movie identity";
+        picture_details += color_note(picture);
+        Value peak = nullptr;
+        if (json_object_object_get_ex(picture, "max_content_light_level", &peak)) {
+            const auto average = field(picture, "max_frame_average_light_level", json_type_int);
+            if (!json_object_is_type(peak, json_type_int)) invalid();
+            picture_details += "\n\nHDR\nMaxCLL " + std::to_string(json_object_get_int64(peak)) + " and MaxFALL " +
+                std::to_string(json_object_get_int64(average)) + " describe the old picture. The fix isn't measured.";
+        }
+    }
+    return {"Master\n" + path(field(native.get(), "master", json_type_object), "path")
         + "\n\nDonor\n" + path(field(native.get(), "donor", json_type_object), "path")
         + "\n\nFrames (inclusive)\n" + range
+        + picture_details
         + "\n\nAudio\nKeep all master channels"
         + "\n\nOutput\n" + path(body.get(), "destination")
+        + "\n\nCLI\n" + path(body.get(), "cli")
+        + master_warning(native.get())
         + "\n\nVerify\n" + (json_object_get_boolean(field(body.get(), "full_decode", json_type_boolean))
-                            ? "Every picture" : "Patch and adjacent pictures");
+                            ? "Every picture" : "Patch and adjacent pictures"),false};
 }
 } // namespace
 
@@ -142,7 +300,8 @@ int main(int argc, char** argv) {
         const auto statement = str(packet.get(), "statement");
         const auto enrollment = unhex(str(packet.get(), "enrollment"));
         if (operation == "approve") {
-            write_hex(approval::sign(statement, review(statement), enrollment));
+            const auto preview=review(statement);
+            write_hex(approval::sign(statement,preview.details,preview.multiple,enrollment));
         } else if (approval::verify(statement, enrollment, unhex(str(packet.get(), "receipt")))) {
             std::cout << "ok\n";
         } else {

@@ -2,14 +2,32 @@
 # SPDX-License-Identifier: GPL-3.0-only
 _arguments \
   '--help[Show help and examples]' \
+  '--version[Show the version and license notice]' \
   '--verbose[Show technical details]' \
   '--json[Return JSON results and phase events]' \
   '--progress[Include percentage and time estimates]' \
   '--full-decode[Decode every picture during verification]' \
+  '--accept-levels[Keep a picture fix whose levels look wrong]' \
   '--slate-offset[Adjust a timecode by signed frames]:frames:' \
   '-i[Master movie]:movie:_files' \
   '-patch[Donor movie]:movie:_files' \
   '-at[Frame or timecode]:position:' \
+  '--in[First record frame]:position:' \
+  '--mark-in[First record frame]:position:' \
+  '--record-in[First record frame]:position:' \
+  '--out[Last record frame included]:position:' \
+  '--mark-out[Last record frame included]:position:' \
+  '--record-out[Last record frame included]:position:' \
+  '--duration[Number of picture frames to replace]:duration:' \
+  '--dur[Number of picture frames to replace]:duration:' \
+  '--source-in[First donor frame]:position:' \
+  '--donor-in[First donor frame]:position:' \
+  '--track[Picture track V1]:track:' \
+  '--at[Frame or timecode]:position:' \
+  '--map[Master and donor channel route]:route:' \
+  '--expect-codec[Expected codec and type]:profile:' \
+  '--expect-rate[Expected exact picture rate]:rate:' \
+  '--expect-raster[Expected picture raster]:raster:' \
   '-audio[PCM audio donor]:audio:_files' \
   '-at-sample[First master audio sample]:sample:' \
   '-from-sample[First donor audio sample]:sample:' \
@@ -17,5 +35,5 @@ _arguments \
   '-map-a[Master and donor channel route]:route:' \
   '--fade[Blend the edges of an integer PCM fix]:samples:' \
   '--dry-run[Preview without writing files]' \
-  '1:command:(help inspect describe check-donor timecode plan splice audio apply verify batch)' \
+  '1:command:(help about inspect describe desc check-donor check timecode tc plan plan-many splice splice-many patch overwrite drop-in audio punch-in apply verify batch)' \
   '*:argument:_files'

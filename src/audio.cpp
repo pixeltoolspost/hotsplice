@@ -205,15 +205,33 @@ unsigned parse_ordinal(std::string_view text) {
 }
 
 struct Endpoint {
-    unsigned track{};
+    unsigned track{},last_track{};
     std::optional<unsigned> first,last;
+    std::string_view speaker;
+    bool named_track=false;
 };
 
-Endpoint endpoint(std::string_view text) {
+Endpoint endpoint(std::string_view text,bool editor) {
     const auto dot=text.find('.');
-    Endpoint result{parse_ordinal(text.substr(0,dot)),{}, {}};
+    auto tracks=text.substr(0,dot);
+    unsigned first_track,last_track;
+    const bool named_track=editor && tracks.starts_with('A');
+    if (named_track) {
+        tracks.remove_prefix(1);
+        const auto dash=tracks.find("-A");
+        first_track=parse_ordinal(tracks.substr(0,dash));
+        last_track=dash==tracks.npos ? first_track : parse_ordinal(tracks.substr(dash+2));
+        if (last_track<first_track || (dash!=tracks.npos && dot!=text.npos))
+            throw Failure(HOTSPLICE_INVALID_ARGUMENT,"Use ascending whole-track ranges such as A1-A4.");
+    } else first_track=last_track=parse_ordinal(tracks);
+    Endpoint result{first_track,last_track,{},{},{},named_track};
     if (dot==text.npos) return result;
     text.remove_prefix(dot+1);
+    if (editor && !text.empty() && ((text.front()>='A' && text.front()<='Z') ||
+        (text.front()>='a' && text.front()<='z') || text=="5.1" || text=="7.1")) {
+        result.speaker=text;
+        return result;
+    }
     const auto dash=text.find('-');
     result.first=parse_ordinal(text.substr(0,dash));
     result.last=dash==text.npos ? result.first : parse_ordinal(text.substr(dash+1));
@@ -222,7 +240,7 @@ Endpoint endpoint(std::string_view text) {
     return result;
 }
 
-std::vector<std::pair<Endpoint,Endpoint>> parse_map(std::string_view mapping) {
+std::vector<std::pair<Endpoint,Endpoint>> parse_map(std::string_view mapping,bool editor) {
     require(!mapping.ends_with(','),"Every -map-a entry must name a source and destination.");
     std::vector<std::pair<Endpoint,Endpoint>> result;
     while (!mapping.empty()) {
@@ -230,11 +248,42 @@ std::vector<std::pair<Endpoint,Endpoint>> parse_map(std::string_view mapping) {
         const auto spec=mapping.substr(0,separator);
         const auto equals=spec.find('=');
         if (equals==spec.npos) throw Failure(HOTSPLICE_INVALID_ARGUMENT,"Use destination=source for every -map-a route.");
-        result.emplace_back(endpoint(spec.substr(0,equals)),endpoint(spec.substr(equals+1)));
+        result.emplace_back(endpoint(spec.substr(0,equals),editor),endpoint(spec.substr(equals+1),editor));
         if (separator==mapping.npos) break;
         mapping.remove_prefix(separator+1);
     }
     return result;
+}
+
+std::vector<unsigned> channel_slots(const Endpoint& endpoint,const PcmFormat& pcm,bool semantic_group) {
+    auto name=endpoint.speaker;
+    if (name.empty()) {
+        if (semantic_group && !endpoint.first)
+            throw Failure(HOTSPLICE_INVALID_ARGUMENT,"Name the layout on both ends or use explicit numbered channels.");
+        const auto first=endpoint.first.value_or(0),last=endpoint.last.value_or(pcm.channels-1);
+        require(last<pcm.channels,"An audio map has unequal ranges or names a missing channel. Check the physical channel slots.");
+        std::vector<unsigned> slots;
+        for (auto slot=first;slot<=last;++slot) slots.push_back(slot);
+        return slots;
+    }
+    if (pcm.inferred_layout || pcm.labels.size()!=pcm.channels)
+        throw Failure(HOTSPLICE_INVALID_ARGUMENT,"This track does not declare its speaker layout. Use numbered channels.");
+    std::vector<std::string_view> speakers{name};
+    if (name=="LR" || name=="stereo") speakers={"L","R"};
+    if (name=="5.1" || name=="7.1") {
+        speakers={"L","R","C","LFE","Ls","Rs"};
+        if (name=="7.1") speakers.insert(speakers.end(),{"Lrs","Rrs"});
+    }
+    if ((name=="stereo" || name=="5.1" || name=="7.1") && speakers.size()!=pcm.channels)
+        throw Failure(HOTSPLICE_INVALID_ARGUMENT,"The named layout does not match the declared channel count. Use speaker labels or numbers.");
+    std::vector<unsigned> slots;
+    for (const auto speaker:speakers) {
+        const auto it=std::find(pcm.labels.begin(),pcm.labels.end(),speaker);
+        if (it==pcm.labels.end() || std::find(it+1,pcm.labels.end(),speaker)!=pcm.labels.end())
+            throw Failure(HOTSPLICE_INVALID_ARGUMENT,"The track does not declare that speaker exactly once. Check describe or use numbered channels.");
+        slots.push_back(unsigned(it-pcm.labels.begin()));
+    }
+    return slots;
 }
 
 void read_movie_samples(const File& file,const Track& track,uint64_t first,uint64_t count,Bytes& buffer) {
@@ -262,12 +311,12 @@ const PcmFormat& AudioSplice::donor_format(unsigned track) const {
     return wave ? wave->pcm : donor_tracks.at(track)->pcm;
 }
 
-AudioSplice::AudioSplice(const Movie& input,const File& source,const AudioSelection& selection)
+AudioSplice::AudioSplice(const Movie& input,const File& source,const AudioSelection& selection,const Callbacks& callbacks)
     : master(input),donor(source),master_tracks(audio_tracks(master)) {
     require(!master.file.initial.same_file(donor.initial),"Choose a separate audio donor file.");
     if (is_wave(donor)) wave.emplace(donor);
     else {
-        donor_movie.emplace(donor,MovieUse::AudioDonor);
+        donor_movie.emplace(donor,callbacks,MovieUse::AudioDonor);
         donor_tracks=audio_tracks(*donor_movie);
     }
     const auto donor_count=wave ? 1u : donor_tracks.size();
@@ -289,31 +338,41 @@ AudioSplice::AudioSplice(const Movie& input,const File& source,const AudioSelect
     }
     std::map<unsigned,std::vector<AudioRoute>> selected;
     std::set<std::pair<unsigned,unsigned>> outputs,inputs;
-    for (const auto& [destination,source_endpoint]:parse_map(mapping)) {
-        require(destination.track<master_tracks.size() && source_endpoint.track<donor_count,
+    for (const auto& [destination,source_endpoint]:parse_map(mapping,selection.editor_routes)) {
+        require(destination.last_track<master_tracks.size() && source_endpoint.last_track<donor_count,
                 "An audio map names a track that is absent. Run describe to check the track numbers.");
-        const auto& source_pcm=donor_format(source_endpoint.track);
-        const auto& destination_pcm=master_tracks[destination.track]->pcm;
-        require(source_pcm.channels && destination_pcm.channels,"Use linear PCM for both tracks in an audio map.");
-        require(destination_pcm.rate==source_pcm.rate && destination_pcm.bits==source_pcm.bits &&
-                destination_pcm.floating==source_pcm.floating,
-                "The audio sample formats differ. Export the donor at the master's sample rate and bit depth.");
-        if (!destination.first && !source_endpoint.first &&
-            (source_pcm.labels.empty() || source_pcm.labels!=destination_pcm.labels))
-            throw std::runtime_error(layout_guidance(destination_pcm,source_pcm,destination.track,source_endpoint.track));
-        const auto out_first=destination.first.value_or(0),out_last=destination.last.value_or(destination_pcm.channels-1);
-        const auto in_first=source_endpoint.first.value_or(0),in_last=source_endpoint.last.value_or(source_pcm.channels-1);
-        require(out_last<destination_pcm.channels && in_last<source_pcm.channels && out_last-out_first==in_last-in_first,
-                "An audio map has unequal ranges or names a missing channel. Check the physical channel slots.");
-        auto& routes=selected[destination.track];
-        for (unsigned channel=0;channel<=out_last-out_first;++channel) {
-            require(outputs.emplace(destination.track,out_first+channel).second &&
-                    inputs.emplace(source_endpoint.track,in_first+channel).second,
-                    "An audio map uses a channel twice. Choose one source and destination for each route.");
-            routes.push_back({out_first+channel,source_endpoint.track,in_first+channel});
+        const auto track_span=destination.last_track-destination.track;
+        require(track_span==source_endpoint.last_track-source_endpoint.track,
+                "The destination and source track ranges need the same number of tracks.");
+        const bool named=!destination.speaker.empty() || !source_endpoint.speaker.empty();
+        for (unsigned i=0;i<=track_span;++i) {
+            const auto out_track=destination.track+i,in_track=source_endpoint.track+i;
+            const auto& source_pcm=donor_format(in_track);
+            const auto& destination_pcm=master_tracks[out_track]->pcm;
+            require(source_pcm.channels && destination_pcm.channels,"Use linear PCM for both tracks in an audio map.");
+            require(destination_pcm.rate==source_pcm.rate && destination_pcm.bits==source_pcm.bits &&
+                    destination_pcm.floating==source_pcm.floating,
+                    "The audio sample formats differ. Export the donor at the master's sample rate and bit depth.");
+            if (!named && !destination.first && !source_endpoint.first) {
+                if ((destination.named_track || source_endpoint.named_track) &&
+                    (source_pcm.inferred_layout || destination_pcm.inferred_layout))
+                    throw Failure(HOTSPLICE_INVALID_ARGUMENT,"A track does not declare its speaker layout. Use numbered channels.");
+                if (source_pcm.labels.empty() || source_pcm.labels!=destination_pcm.labels)
+                    throw std::runtime_error(layout_guidance(destination_pcm,source_pcm,out_track,in_track));
+            }
+            const auto out_slots=channel_slots(destination,destination_pcm,named);
+            const auto in_slots=channel_slots(source_endpoint,source_pcm,named);
+            require(out_slots.size()==in_slots.size(),
+                    "An audio map has unequal ranges or names a missing channel. Check the physical channel slots.");
+            auto& routes=selected[out_track];
+            for (size_t channel=0;channel<out_slots.size();++channel) {
+                require(outputs.emplace(out_track,out_slots[channel]).second &&
+                        inputs.emplace(in_track,in_slots[channel]).second,
+                        "An audio map uses a channel twice. Choose one source and destination for each route.");
+                routes.push_back({out_slots[channel],in_track,in_slots[channel]});
+            }
         }
     }
-
     const auto& picture=master.tracks[Video];
     for (auto& [index,routes]:selected) {
         const auto& track=*master_tracks[index];
@@ -383,8 +442,28 @@ void AudioSplice::read_donor(unsigned track,uint64_t first,uint64_t count,Bytes&
     else read_movie_samples(donor,*donor_tracks[track],first,count,buffer);
 }
 
-void AudioSplice::mix_block(AudioEdit& edit,uint64_t sample_index,uint64_t count,
-                            uint8_t* block,Bytes& donor_data) const {
+void AudioSplice::compose_block(AudioEdit& edit,uint64_t sample_index,uint64_t count,
+                                const uint8_t* original,uint8_t* output,Bytes& donor_data) const {
+    uint32_t selected=0;
+    for (const auto& route:edit.routes) selected|=uint32_t(1)<<route.master_channel;
+    copy_unselected(master_tracks[edit.master_track]->pcm,selected,count,original,output);
+    compose_words(edit,sample_index,count,original,output,donor_data);
+}
+
+void AudioSplice::copy_unselected(const PcmFormat& pcm,uint32_t selected,uint64_t count,
+                                  const uint8_t* original,uint8_t* output) {
+    const auto width=pcm.frame_bytes(),word=pcm.sample_bytes();
+    for (unsigned channel=0;channel<pcm.channels;++channel) {
+        if (selected & (uint32_t(1)<<channel)) continue;
+        for (uint64_t i=0;i<count;++i) {
+            const auto at=i*width+channel*word;
+            std::copy_n(original+at,word,output+at);
+        }
+    }
+}
+
+void AudioSplice::compose_words(AudioEdit& edit,uint64_t sample_index,uint64_t count,
+                                const uint8_t* original,uint8_t* output,Bytes& donor_data) const {
     const auto& pcm=master_tracks[edit.master_track]->pcm;
     const auto dst_width=pcm.frame_bytes(),word=pcm.sample_bytes();
     const auto donor_first=edit.donor_start+sample_index-edit.start;
@@ -399,12 +478,13 @@ void AudioSplice::mix_block(AudioEdit& edit,uint64_t sample_index,uint64_t count
         const bool swap=input.big_endian!=pcm.big_endian;
         for (uint64_t i=0;i<count;++i) {
             const auto* source=donor_data.data()+i*width+route.donor_channel*word;
-            auto* destination=block+i*dst_width+route.master_channel*word;
+            const auto at=i*dst_width+route.master_channel*word;
+            auto* destination=output+at;
             const auto sample=sample_index+i;
             const auto from_start=sample-edit.start,from_end=edit.end-1-sample;
             if (from_start<edit.fade_in || from_end<edit.fade_out) {
                 const bool entry=from_start<edit.fade_in;
-                const auto master_word=pcm_integer(destination,pcm),donor_word=pcm_integer(source,input);
+                const auto master_word=pcm_integer(original+at,pcm),donor_word=pcm_integer(source,input);
                 const auto mixed=fade_word(master_word,donor_word,int64_t(entry ? from_start : from_end),
                                            int64_t((entry ? edit.fade_in : edit.fade_out)-1));
                 edit.changed_from_master+=mixed!=master_word;
@@ -416,8 +496,32 @@ void AudioSplice::mix_block(AudioEdit& edit,uint64_t sample_index,uint64_t count
     }
 }
 
+void AudioSplice::check_words(const AudioEdit& edit,uint64_t sample_index,uint64_t count,
+                              const uint8_t* original,uint8_t* candidate,Bytes& donor_data) const {
+    const auto& pcm=master_tracks[edit.master_track]->pcm;
+    const auto word=pcm.sample_bytes();
+    const auto donor_first=edit.donor_start+(sample_index-edit.start);
+    std::optional<unsigned> current_donor;
+    for (const auto& route:edit.routes) {
+        const auto& source=donor_format(route.donor_track);
+        if (current_donor!=route.donor_track) {
+            read_donor(route.donor_track,donor_first,count,donor_data);
+            current_donor=route.donor_track;
+        }
+        for (uint64_t i=0;i<count;++i) {
+            const auto offset=i*pcm.frame_bytes()+route.master_channel*word;
+            const auto* expected=donor_data.data()+i*source.frame_bytes()+route.donor_channel*word;
+            for (unsigned byte=0;byte<word;++byte) {
+                const auto source_byte=source.big_endian==pcm.big_endian ? byte : word-1-byte;
+                require(candidate[offset+byte]==expected[source_byte],"A repaired PCM word differs from its donor.");
+                candidate[offset+byte]=original[offset+byte];
+            }
+        }
+    }
+}
+
 void AudioSplice::write(const std::function<void(const Bytes&,size_t)>& emit,const Callbacks& callbacks) {
-    Bytes block(block_bytes),donor_data(block_bytes);
+    Bytes block(block_bytes),output(block_bytes),donor_data(block_bytes);
     uint64_t position=0;
     auto unchanged=[&](uint64_t end) {
         while (position<end) {
@@ -441,8 +545,8 @@ void AudioSplice::write(const std::function<void(const Bytes&,size_t)>& emit,con
             const auto count=std::min<uint64_t>(frames,block_bytes/128);
             const auto used=count*dst_width;
             master.file.read(position,block.data(),used);
-            mix_block(edit,sample_index,count,block.data(),donor_data);
-            emit(block,used);
+            compose_block(edit,sample_index,count,block.data(),output.data(),donor_data);
+            emit(output,used);
             position+=used;
             frames-=count;
             sample_index+=count;
@@ -471,10 +575,14 @@ std::vector<FadeLevels> AudioSplice::measure_fades(const File* candidate,const C
                 // Audio writes preserve the metadata and every original chunk location.
                 read_movie_samples(*candidate,track,pos,count,after);
             } else {
-                std::copy_n(before.data(),count*width,after.data());
-                const auto start=std::max(pos,edit.start);
-                const auto end=std::min(pos+count,edit.end);
-                if (start<end) mix_block(edit,start,end-start,after.data()+(start-pos)*width,donor_data);
+                const auto start=std::max(pos,std::min(pos+count,edit.start));
+                const auto end=std::max(start,std::min(pos+count,edit.end));
+                const auto first_byte=(start-pos)*width;
+                const auto end_byte=(end-pos)*width;
+                std::copy_n(before.data(),first_byte,after.data());
+                if (start<end)
+                    compose_block(edit,start,end-start,before.data()+first_byte,after.data()+first_byte,donor_data);
+                std::copy_n(before.data()+end_byte,count*width-end_byte,after.data()+end_byte);
             }
             corrected.add(after,size_t(count));
             pos+=count;
@@ -484,41 +592,32 @@ std::vector<FadeLevels> AudioSplice::measure_fades(const File* candidate,const C
     return levels;
 }
 
-void AudioSplice::verify(const File& output,const AudioSelection& requested,const Callbacks& callbacks) const {
-    require(output.size()==master.file.size(),"The audio patch changed the movie size.");
-    require(!output.initial.same_file(master.file.initial) && !output.initial.same_file(donor.initial),
-            "The audio output aliases an input file.");
-    Bytes original(block_bytes),candidate(block_bytes);
-    uint64_t position=0;
-    auto compare_unchanged=[&](uint64_t end) {
-        while (position<end) {
-            callbacks.check();
-            const auto count=std::min<uint64_t>(end-position,block_bytes);
-            master.file.read(position,original.data(),count);
-            output.read(position,candidate.data(),count);
-            require(std::memcmp(original.data(),candidate.data(),count)==0,
-                    "Bytes outside the mapped audio range differ from the master.");
-            position+=count;
-            callbacks.update(HOTSPLICE_VERIFYING,position,output.size());
-        }
-    };
-    struct Expected {
-        unsigned master_track;
-        const std::vector<AudioRoute>* routes;
-        uint64_t offset,first,end,donor_first,edit_start,edit_end,track_end;
-    };
+std::vector<RequestedAudio> AudioSplice::resolve_request(const AudioSelection& requested) const {
     std::map<unsigned,std::vector<AudioRoute>> routes;
-    for (const auto& [target,source]:parse_map(requested.routes.empty() ? "1=1" : requested.routes)) {
-        const auto channels=master_tracks.at(target.track)->pcm.channels;
-        for (unsigned channel=0;channel<channels;++channel) {
-            const auto first=target.first.value_or(0);
-            if (channel>=first && channel<=target.last.value_or(channels-1))
-                routes[target.track].push_back({channel,source.track,source.first.value_or(0)+channel-first});
+    const auto mapping=requested.routes.empty() ? std::string_view("1=1") : requested.routes;
+    for (const auto& [target,source]:parse_map(mapping,requested.editor_routes)) {
+        const bool named=!target.speaker.empty() || !source.speaker.empty();
+        for (unsigned i=0;i<=target.last_track-target.track;++i) {
+            const auto master_track=target.track+i,donor_track=source.track+i;
+            const auto& pcm=master_tracks.at(master_track)->pcm;
+            if (named) {
+                const auto from=channel_slots(source,donor_format(donor_track),true);
+                const auto to=channel_slots(target,pcm,true);
+                require(from.size()==to.size(),"The expected audio route has unequal channel counts.");
+                for (size_t channel=0;channel<to.size();++channel)
+                    routes[master_track].push_back({to[channel],donor_track,from[channel]});
+                continue;
+            }
+            for (unsigned channel=0;channel<pcm.channels;++channel) {
+                const auto first=target.first.value_or(0);
+                if (channel>=first && channel<=target.last.value_or(pcm.channels-1))
+                    routes[master_track].push_back({channel,donor_track,source.first.value_or(0)+channel-first});
+            }
         }
     }
-    std::vector<Expected> expected;
+    std::vector<RequestedAudio> tracks;
     const auto& picture=master.tracks[Video];
-    for (const auto& [index,channels]:routes) {
+    for (auto& [index,channels]:routes) {
         const auto& track=*master_tracks[index];
         const auto sample_at=[&](uint64_t frame) {
             const auto sample=av_rescale_rnd(int64_t(frame),int64_t(picture.delta)*track.pcm.rate,
@@ -546,13 +645,44 @@ void AudioSplice::verify(const File& output,const AudioSelection& requested,cons
         const auto available_master=checked_presentation(master,track);
         require(start<available_master && length<=available_master-start,
                 "The expected audio range exceeds the master's displayed audio.");
-        const auto stop=start+length;
+        tracks.push_back({index,std::move(channels),start,start+length,requested.donor_start,available_master});
+    }
+    return tracks;
+}
+
+void AudioSplice::verify(const File& output,const AudioSelection& requested,const Callbacks& callbacks) const {
+    require(output.size()==master.file.size(),"The audio patch changed the movie size.");
+    require(!output.initial.same_file(master.file.initial) && !output.initial.same_file(donor.initial),
+            "The audio output aliases an input file.");
+    Bytes original(block_bytes),candidate(block_bytes);
+    uint64_t position=0;
+    auto compare_unchanged=[&](uint64_t end) {
+        while (position<end) {
+            callbacks.check();
+            const auto count=std::min<uint64_t>(end-position,block_bytes);
+            master.file.read(position,original.data(),count);
+            output.read(position,candidate.data(),count);
+            require(std::memcmp(original.data(),candidate.data(),count)==0,
+                    "Bytes outside the mapped audio range differ from the master.");
+            position+=count;
+            callbacks.update(HOTSPLICE_VERIFYING,position,output.size());
+        }
+    };
+    struct Expected {
+        unsigned master_track;
+        const std::vector<AudioRoute>* routes;
+        uint64_t offset,first,end,donor_first,edit_start,edit_end,track_end;
+    };
+    const auto tracks=resolve_request(requested);
+    std::vector<Expected> expected;
+    for (const auto& [index,channels,start,stop,donor_start,available_master]:tracks) {
+        const auto& track=*master_tracks[index];
         for (const auto& chunk:track.chunks) {
             const auto chunk_end=uint64_t(chunk.first)+chunk.count;
             if (chunk_end<=start || chunk.first>=stop) continue;
             const auto first=std::max<uint64_t>(chunk.first,start);
             expected.push_back({index,&channels,chunk.bytes.offset+(first-chunk.first)*track.pcm.frame_bytes(),
-                                first,std::min(chunk_end,stop),requested.donor_start+first-start,start,stop,available_master});
+                                first,std::min(chunk_end,stop),donor_start+first-start,start,stop,available_master});
         }
     }
     std::sort(expected.begin(),expected.end(),[](const Expected& a,const Expected& b) { return a.offset<b.offset; });

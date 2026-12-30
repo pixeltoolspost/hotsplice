@@ -21,13 +21,15 @@ def result(*args, status=0):
     return envelope
 
 
-notice = ("Hot/Splice is free, open source software under the GNU GPL v3, provided as is, without warranty. "
-          "Use at your own risk. Keep your original master and check every new file.")
+notice = ("Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. "
+          "Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery.")
+full_notice = b"Full notice, codecs, patents and trademarks: https://github.com/pixeltoolspost/hotsplice/blob/main/NOTICE\n"
+advice = b"check the new file in your own editing and QC tools before delivery."
 issues = b"Bugs and ideas: https://github.com/pixeltoolspost/hotsplice/issues/new/choose"
-assert call("about") == call("--version") + issues + b"\n"
+assert call("about") == call("--version") + full_notice + issues + b"\n"
 assert call("--help").rstrip().endswith(issues)
 assert notice.encode() in call("--version")
-assert result("--version")["result"] == {"version": "0.9.0", "notice": notice}
+assert result("--version")["result"] == {"version": "0.10.0", "notice": notice}
 assert result("about", status=0)["result"]["notice"] == notice
 assert call() == call("--help")
 assert len(call().decode().split("Examples\n")[1].split("\n\n")[0].splitlines()) == 3
@@ -46,7 +48,25 @@ plan = work / "patch.json"
 plan.write_bytes(call("plan", master, donor, "1", "4", "0"))
 batch = work / "batch.json"
 batch.write_text(json.dumps([{"master": str(master), "patch": str(donor), "at": "0", "output": str(destination)}]))
+fixes = work / "fixes.json"
+fixes.write_text(json.dumps([
+    {"kind": "picture", "donor": str(donor), "first": first, "end": first+1, "donor_first": first}
+    for first in (1, 3)
+]))
+many = work / "several.json"
+many.write_bytes(call("plan-many", master, fixes))
 files = set(work.iterdir())
+for args in (
+    ("splice", "-i", master, "-patch", donor, "--dry-run", destination),
+    ("audio", "-i", audio/"short-clock-master.mov", "-audio", audio/"donor.wav",
+     "-map-a", "1.2=1.1", "-at-sample", "1", "--dry-run", destination),
+    ("splice-many", master, fixes, destination, "--dry-run"),
+    ("apply", many, destination, "--dry-run"),
+    ("batch", "--dry-run", batch),
+):
+    assert call(*args).count(notice.encode()) == 1, args
+    assert result(*args)["notice"] == notice, args
+assert not destination.exists()
 preview = result("splice", "-i", master, "-patch", donor, "--dry-run", destination)["result"]
 assert preview["dry_run"] and (preview["first_frame"], preview["end_frame_exclusive"]) == (0, 7)
 saved = result("apply", plan, destination, "--dry-run", "--full-decode")["result"]
@@ -188,6 +208,7 @@ if sys.platform != "win32":
                 assert part, transcript
                 transcript += part
             assert expected_preview in transcript, transcript
+            assert transcript.count(notice.encode()) == 1, transcript
             assert transcript.index(notice.encode()) < transcript.index(b"Drop the finished master"), transcript
             assert not output.exists()
             if answer == "interrupt":
@@ -210,6 +231,7 @@ if sys.platform != "win32":
             assert child.wait(timeout=10) == 0, transcript
             assert output.exists() == (answer == "yes" and (revised is None or reconfirm))
             assert b"verification=" not in transcript, transcript
+            assert (advice in transcript) == output.exists(), transcript
             return transcript
         finally:
             os.close(terminal)
@@ -224,6 +246,10 @@ if sys.platform != "win32":
     assert b"Fixed 7 frames starting at frame 0." in guided("yes", "guided team's output.mov", donor_path=named_donor)
     assert b"Fixed the audio starting at 01:00:00:22." in guided(
         "yes", "guided sound.mov", audio_master, wave, "01:00:00:22", b"Channel 2 from donor track 1 channel 1", routes="1.2=1.1")
+    guided("yes", "shorthand-marks.mov", position="in head+1 dur 2f source-in 1",
+           expected_preview=b"Record frame 1 through frame 2, inclusive. Source frame 1 through frame 2, inclusive.")
+    guided("no", "shorthand-audio.mov", audio_master, wave, "head+1", b"Picture frame 1",
+           routes="A1.2=A1.1")
     guided("no", "audio-frame-placement.mov", audio_master, wave, "1",
            b"samples 2000 through 2030")
     guided("no", "audio-sample-placement.mov", audio_master, wave, "sample 1",

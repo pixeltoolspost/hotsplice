@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include <span>
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
+#include "codecs/picture.hpp"
+#include "hotsplice.h"
 #include "pcm.hpp"
 #include "platform.hpp"
 
 namespace patch {
 struct Callbacks;
+struct SoundChange;
+namespace mxf { struct Document; }
 using Bytes = std::vector<uint8_t>;
 void require(bool condition, std::string_view detail);
 
@@ -61,12 +68,18 @@ struct Track {
     PcmFormat pcm;
     bool audio_handler{};
     bool media_edit{};
-    bool prores_444{};
+    PictureFacts picture;
+    uint8_t dnx_range{};
+    std::array<uint32_t,2> dnx_pixel_aspect{1,1};
+    // Set when the MOV declares another depth than every VC-3 coding unit carries.
+    uint8_t dnx_container_depth{};
     std::array<uint8_t,5> prores_format{};
     uint16_t prores_flag_nibbles{};
+    uint16_t cineform_qualities{};
     bool drop_frame{};
     uint32_t timecode_delta{};
     std::string codec;
+    std::string_view wrapper; // empty for QuickTime
     std::string handler_name;
     Bytes description;
     std::vector<Atom> video_extensions;
@@ -88,9 +101,15 @@ struct Movie {
     uint64_t timecode_frames{};
     bool linked_timecode{};
     bool faststart{};
-    explicit Movie(const File& input,MovieUse use=MovieUse::Picture);
+    std::shared_ptr<const mxf::Document> mxf; // set for an MXF programme
+    Movie(const File& input,const Callbacks& callbacks,MovieUse use=MovieUse::Picture,
+          hotsplice_phase phase=HOTSPLICE_PREPARING);
     Atom mapped_metadata(const std::vector<std::vector<uint64_t>>& offsets,
                          const std::vector<uint32_t>& video_sizes) const;
+#ifdef HOTSPLICE_MXF_WRITE
+private:
+    void load_mxf(const Callbacks& callbacks,hotsplice_phase phase);
+#endif
 };
 
 struct CompatibilityFailure : std::runtime_error {
@@ -98,7 +117,26 @@ struct CompatibilityFailure : std::runtime_error {
     CompatibilityFailure(const char* code,const std::string& message) : std::runtime_error(message),code(code) {}
 };
 
+// The fix's color or HDR settings differ. The message names the export setting to change.
+struct ColorMismatch : CompatibilityFailure {
+    explicit ColorMismatch(const std::string& message) : CompatibilityFailure("picture_metadata_mismatch",message) {}
+};
+
+// Plain names for the HDR10 values in mdcv and clli atoms that parsing has already checked for size.
+std::string color_code_name(size_t setting,unsigned code);
+std::string picture_profile(const Track& video);
+std::string mastering_display_name(const Atom& mdcv);
+std::string light_level_name(const Atom& clli);
+
+using ClipTags = std::vector<std::pair<std::string_view,std::string>>;
+// Text for a terminal. Replaces control and direction marks that could fake another line.
+std::string terminal_text(const std::string& text);
+ClipTags clip_tags(const Movie& movie);
+bool is_numeric_color(const Bytes& data);
 void check_video_compatibility(const Movie& master,const Movie& donor);
+// The same check on a person's fix. A refusal names each setting that differs and how to change it.
+void check_fix_matches(const Movie& master,const Movie& fix);
+inline constexpr char match_guide[]="https://github.com/pixeltoolspost/hotsplice/blob/main/docs/MATCH-YOUR-EXPORT.md";
 void verify_mov_identity(const File& master,const File& output,const Callbacks& callbacks);
 bool matches_picture_clock(const Track& video,const Track& timecode);
 
@@ -111,9 +149,23 @@ struct DecodeWindow {
     uint64_t first,end;
 };
 
+struct PictureEdit {
+    const Movie* donor;
+    Range stored, displayed;
+};
+void independent_verify_many(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,
+                             std::span<const DecodeWindow> decode,const Callbacks& callbacks);
+void independent_verify_display_many(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,
+                                     const Callbacks& callbacks);
+
 void independent_verify(const Movie& master, const Movie& donor,
                         const Movie& output, Range range, DecodeWindow decode,const Callbacks& callbacks);
 void independent_verify_display(const Movie& master,const Movie& donor,const Movie& output,
                                 Range requested,const Callbacks& callbacks);
+#ifdef HOTSPLICE_MXF_WRITE
+// Compares every MXF stream packet by packet. Sound changes name the only samples that may differ.
+void independent_verify_mxf(const Movie& master,const Movie& donor,const Movie& output,Range range,DecodeWindow decode,
+                            const std::vector<SoundChange>& sounds,const Callbacks& callbacks);
+#endif
 void independent_verify_picture(const Movie& master,const Movie& output,bool full_decode,const Callbacks& callbacks);
 }

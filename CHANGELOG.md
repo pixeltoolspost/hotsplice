@@ -16,6 +16,14 @@
 - When a picture fix doesn't match, the message now shows what your master has, what your fix has and what to change. See [match your export](docs/MATCH-YOUR-EXPORT.md).
 - Fixed some DaVinci Resolve masters being refused with "unsupported track header" because their sound runs a tiny fraction of a frame past the picture. This affects 0.9.0.
 - Error messages now give the reason without `--verbose`.
+- The AI tools now pass on Hot/Splice's own reason for a refusal and check the destination before asking for your approval.
+- The AI tools can't accept a picture levels warning. Only you can, in your own terminal.
+- The AI tools now wait up to 10 seconds when their approval database is busy, and Ctrl+C cancels the planning job they started.
+- You can run `hotsplice-agent setup` again in the same folder, for example after an update. If Claude Desktop is already connected to another folder, setup says which one.
+- The AI tools keep working when a media drive is disconnected and connected again. Approvals given before that have to be given again.
+- Using the AI tools no longer adds files to the Hot/Splice folder. On a Mac, those files made the app's signature check fail.
+- `hotsplice-agent setup --print-deny-rules` now works when no AI tool is installed.
+- Completed the manual page and shell completions.
 
 ### Mac
 
@@ -24,6 +32,11 @@
 ### Windows
 
 - Fixed the AI tools running a program planted in the media folder when they looked for Hot/Splice or Python. This affects 0.9.0, so [update if you use them](SECURITY.md#fixed-in-0100).
+- `hotsplice.exe` is now signed. Windows can still show a warning for a new download.
+- The AI tools' approval screen and messages now show Windows folders normally, without doubled backslashes.
+- The approval command from the AI tools now works in Command Prompt as well as PowerShell.
+- A plan or fix list saved with `>` in Windows PowerShell can now be used as it is.
+- Symbols such as ™ now show correctly in Command Prompt and in guided mode.
 
 ### DNx MOV
 

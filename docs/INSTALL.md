@@ -1,6 +1,8 @@
 # Install Hot/Splice
 
-Start with [Mac](#mac), [Windows](#windows) or [Linux](#linux). Each section takes you from the download to a working `hotsplice` command. When that works, you can connect it to [Claude, Codex or another AI tool](AGENT-SETUP.md).
+Start with [Mac](#mac), [Windows](#windows) or [Linux](#linux). Each section takes you from the download to a working `hotsplice` command. When that works, [make your first fix](FIRST-FIX.md) with practice files, or connect it to [Claude, Codex or another AI tool](AGENT-SETUP.md).
+
+Some steps ask you to type a command in a terminal. Copy each one exactly and press Return.
 
 Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](../NOTICE).
 
@@ -11,11 +13,11 @@ Get the file for your computer from the [release page](https://github.com/pixelt
 | Computer | File | Needs |
 | --- | --- | --- |
 | Mac | `hotsplice-0.10.0-macos-universal.dmg` | macOS 13 or later |
-| Windows | `hotsplice-0.10.0-windows-x64-unsigned.zip` | 64-bit Windows 10 or later |
+| Windows | `hotsplice-0.10.0-windows-x64.zip` | 64-bit Windows 10 or later |
 | Linux, Intel or AMD | `hotsplice-0.10.0-linux-x86_64.tar.gz` | glibc 2.38 or later, such as Ubuntu 24.04 |
 | Linux, ARM64 | `hotsplice-0.10.0-linux-arm64.tar.gz` | glibc 2.38 or later, such as Ubuntu 24.04 |
 
-Hot/Splice doesn't need FFmpeg or any other program to make a fix. The optional AI tools need Python 3.11 or later.
+Hot/Splice™ doesn't need FFmpeg or any other program to make a fix. The optional AI tools need Python 3.11 or later.
 
 ## Mac
 
@@ -36,7 +38,9 @@ Hot/Splice doesn't need FFmpeg or any other program to make a fix. The optional 
    hotsplice --version
    ```
 
-   You should see `Hot/Splice 0.10.0`. Try the [quick start](QUICK-START.md) next.
+   The first line should be `Hot/Splice 0.10.0`. Next, [make your first fix](FIRST-FIX.md) with practice files.
+
+   ![Two Terminal windows. The first says terminal commands are ready. In the second, hotsplice --version prints Hot/Splice 0.10.0 and the license notice.](art/mac-terminal-commands.png)
 
 If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` to its PATH.
 
@@ -50,14 +54,14 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 
    ```powershell
    cd ~\Downloads
-   Get-FileHash .\hotsplice-0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
+   Get-FileHash .\hotsplice-0.10.0-windows-x64.zip -Algorithm SHA256
    Select-String windows-x64 .\SHA256SUMS
    ```
 
    The two long codes should match. Capital letters don't matter. If they differ, delete the file and download it again.
 
-2. Right-click the ZIP and choose **Extract All**. Move the `hotsplice-0.10.0-windows-x64` folder somewhere permanent, such as `C:\Tools\Hotsplice`. Keep all of its files together.
-3. Double-click `Guided.cmd` in that folder to make a fix by dragging in files. This version isn't signed, so Windows may show **Windows protected your PC**. If the checksum matched, click **More info**, then **Run anyway**.
+2. Right-click the ZIP and choose **Extract All**. Open the extracted folder until you see `hotsplice.exe`. It can be one folder further in, inside another folder named `hotsplice-0.10.0-windows-x64`. Move the folder that holds `hotsplice.exe` somewhere permanent and name it, such as `C:\Tools\Hotsplice`. Keep all of its files together.
+3. Double-click `Guided.cmd` in that folder to make a fix by dragging in files. `hotsplice.exe` is signed, but Windows can still show **Windows protected your PC** for a new download. If the checksum matched, click **More info**, then **Run anyway**.
 4. To type `hotsplice` in any folder, add the folder to your PATH:
    - Open **Start**, type **environment variables** and choose **Edit environment variables for your account**.
    - Under **User variables**, select **Path** and click **Edit**.
@@ -68,7 +72,11 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
    hotsplice --version
    ```
 
-   You should see `Hot/Splice 0.10.0`. Without the PATH step, open PowerShell in the Hot/Splice folder and type `.\hotsplice.exe` wherever the guides say `hotsplice`.
+   The first line should be `Hot/Splice 0.10.0`. Without the PATH step, open PowerShell in the Hot/Splice folder and type `.\hotsplice.exe` wherever the guides say `hotsplice`. Next, [make your first fix](FIRST-FIX.md) with practice files.
+
+   The same steps in PowerShell:
+
+   ![PowerShell extracts the ZIP to C:\Tools, renames the folder to Hotsplice, opens it and runs hotsplice.exe --version. It prints Hot/Splice 0.10.0 and the license notice.](art/windows-first-run.png)
 
 **Update:** close Hot/Splice and your AI tools. Delete the contents of the old folder, then move the new files into it so your PATH still works. If you use the AI tools and have 0.9.0, [read this first](../SECURITY.md#fixed-in-0100).
 
@@ -119,7 +127,7 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
    hotsplice --version
    ```
 
-   Try the [quick start](QUICK-START.md) next.
+   Next, [make your first fix](FIRST-FIX.md) with practice files.
 
 **Update:** remove the old copy with the command below, then run `sh install.sh` from the new folder. Your AI tool settings and approvals stay in place.
 
@@ -133,7 +141,7 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 
 | What you see | What to do |
 | --- | --- |
-| `command not found: hotsplice`, or Windows says `hotsplice` isn't recognized | Open a new terminal window. If that doesn't help, repeat the PATH step for your system. |
+| `command not found: hotsplice`, or Windows says `hotsplice` isn't recognized | Open a new terminal window. If that doesn't help, repeat the PATH step for your system. On Windows, check that the folder in Path has `hotsplice.exe` directly inside it. |
 | The checksum says `FAILED` or doesn't match | Delete the file and download it again. Don't open it. |
 | `no file was verified` | The download and `SHA256SUMS` aren't in the same folder, or the file was renamed. Move them together and use the original name. |
 | Mac: **Drag Hot/Splice into Applications, open that copy, and try again** | You opened the app from the DMG. Drag it to Applications and open it from there. |

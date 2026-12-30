@@ -1,9 +1,28 @@
 # Limits
 
-- Every fix keeps the master's length and timing. Export it with matching settings. A single command makes one picture or [PCM audio](CLI.md#replace-pcm-audio) fix. A [fix list](CLI.md#several-fixes-to-one-master) takes 2 to 32 for a MOV master, with hard cuts for audio.
-- DNxHD, DNxHR and CineForm support covers [specific layouts](FORMATS.md#dnxhd-and-dnxhr-mov). CineForm masters accept picture fixes only. [MXF masters](MXF.md) take one fix at a time. See the [roadmap](../ROADMAP.md) for encoded audio and additional formats.
-- Hot/Splice writes a new file and needs space for the entire result. Use a destination directory you control. Other processes that can change directory entries can interfere with publication or cleanup. On macOS there is a small interval between checking the staging entry and renaming it. The tool checks the published identity afterward.
-- Native file flags, including Finder Hidden, BSD immutable and append-only flags and Windows Hidden and Read-only attributes, can differ or prevent staging. Supported extended attributes are checked separately.
-- A forced stop or power loss can leave staging behind or lose a recent directory update. A retry starts from the beginning.
-- The parser caps aggregate MOV metadata at 256 MiB and a stored picture at 1 GiB. Plan files and fix lists are limited to 64 KiB and batch lists to 1 MiB.
-- MP4, MKV, H.264 and HEVC are not supported. They are next on the [roadmap](../ROADMAP.md).
+## What it won't do
+
+- **Change the length.** Every fix replaces the same number of frames or samples, and the new movie runs as long as the master.
+- **Convert a fix.** The fix has to [match the master](MATCH-YOUR-EXPORT.md).
+- **Open MP4, MKV, H.264 or HEVC.** They're next on the [roadmap](../ROADMAP.md).
+- **Replace compressed sound**, such as AAC. Sound fixes are [PCM only](CLI.md#replace-pcm-audio).
+- **Put a list of fixes into an MXF.** [MXF masters](MXF.md) take one fix at a time. A [fix list](FIX-LISTS.md) puts 2 to 32 fixes into a MOV master, and its sound fixes start and end with hard cuts.
+- **Fix sound in a CineForm master.** Those take picture fixes only.
+
+DNxHD, DNxHR and CineForm work in [specific sizes and types](FORMATS.md#dnxhd-and-dnxhr-mov).
+
+## Disk and folders
+
+- You need room for a complete new movie.
+- Save to a folder you control. Another program that moves or renames files there can get in the way. On a Mac there's a very short gap between checking the finished file and giving it its name, so Hot/Splice checks it again afterward.
+- A force quit or a power cut can leave a temporary file behind, or lose the newest change to the folder. The next try starts from the beginning. See [recovery](USER-GUIDE.md#recover-after-an-interruption).
+- File flags may not carry over, and some can stop the write. That covers Hidden in Finder, Hidden and Read-only on Windows, and the BSD immutable and append-only flags. Supported extended attributes are [checked separately](VERIFICATION.md#file-attributes).
+
+## Size limits
+
+| Item | Limit |
+| --- | --- |
+| Metadata in a MOV | 256 MiB |
+| One stored picture | 1 GiB |
+| A plan or fix list | 64 KiB |
+| A batch list | 1 MiB |

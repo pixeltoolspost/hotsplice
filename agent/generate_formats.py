@@ -32,7 +32,7 @@ def files():
             "# Hot/Splice\n\n> " + DESCRIPTION + "\n\n"
             "## Agent workflow\n\n"
             "- [Setup and command examples](../../docs/AGENT-SETUP.md): Install a client and run a first approved fix.\n"
-            "- [Agent instructions](../skills/hotsplice.md): Timecode, donor checks, local approval, and verification.\n"
+            "- [Agent instructions](../skills/hotsplice.md): Timecode, donor checks, multi-fix plans, local approval, and verification.\n"
         ),
         marketplace + ".claude-plugin/marketplace.json": formatted({
             "name": "hotsplice-local", "owner": {"name": "PixelTools"},

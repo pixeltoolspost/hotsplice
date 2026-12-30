@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from managed_approval import ApprovalFailure, ManagedApproval as Helper
-from workflow import Refusal, Workflow, digest, encode, identity
+from workflow import Refusal, Workflow, digest, encode, identity, valid_picture_contract
 
 
 class ManagedApproval(unittest.TestCase):
@@ -41,6 +41,14 @@ class ManagedApproval(unittest.TestCase):
         with self.workflow.transaction() as db:
             db.execute("INSERT INTO plans(id,body,digest,state,created) VALUES (?, ?, ?, 'pending', ?)",
                        (self.plan, body, digest(body), time.time()))
+
+    def test_known_dnx_depth_labels_are_accepted(self):
+        def picture(depth, label):
+            return {"sample_entry": "AVdh", "cid": 1271, "bit_depth": depth, "container_bit_depth": label}
+        for depth, label in ((8, 12), (10, 12), (12, 10)):
+            self.assertTrue(valid_picture_contract(picture(depth, label)))
+        for depth, label in ((8, 10), (12, 8), (10, 8), (12, 12)):
+            self.assertFalse(valid_picture_contract(picture(depth, label)))
 
     def test_tty_cannot_approve_in_managed_mode(self):
         with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \

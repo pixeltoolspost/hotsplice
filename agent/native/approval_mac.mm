@@ -46,7 +46,7 @@ void require_desktop() {
     }
 }
 
-bool review(NSString* details, bool enrollment) {
+bool review(NSString* details, bool enrollment, bool multiple=false) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     if (@available(macOS 14.0, *)) {
@@ -55,7 +55,8 @@ bool review(NSString* details, bool enrollment) {
         [NSRunningApplication.currentApplication activateWithOptions:0];
     }
     NSAlert* alert = [[NSAlert alloc] init];
-    alert.messageText = enrollment ? @"Set up Hot/Splice approval" : @"Review picture fix";
+    alert.messageText = enrollment ? @"Set up Hot/Splice approval" :
+        (multiple ? @"Review all fixes" : @"Review picture fix");
     alert.informativeText = enrollment ? @"Set up system approval for this Mac account."
                                        : @"Review the exact patch before authenticating.";
     [alert addButtonWithTitle:@"Continue"];
@@ -160,11 +161,13 @@ Bytes enroll() {
     }
 }
 
-Bytes sign(std::string_view statement, std::string_view details, std::span<const std::uint8_t> enrollment) {
+Bytes sign(std::string_view statement, std::string_view details, bool multiple,
+           std::span<const std::uint8_t> enrollment) {
     @autoreleasepool {
         require_desktop();
-        LAContext* local = context(@"Approve the Hot/Splice picture fix you reviewed.");
-        if (!review(label(details), false)) throw OperationError{declined};
+        LAContext* local = context(multiple ? @"Approve all Hot/Splice fixes you reviewed." :
+            @"Approve the Hot/Splice picture fix you reviewed.");
+        if (!review(label(details),false,multiple)) throw OperationError{declined};
         const auto key = find_key(local);
         if (!key || !std::ranges::equal(public_bytes(key.get()), enrollment)) throw OperationError{unavailable};
         return bytes(signature(key.get(), statement));

@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "internal.hpp"
+#include "mxf.hpp"
+#include "codecs/cfhd.hpp"
 #include "codecs/prores.hpp"
+#include "codecs/vc3.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <limits>
 #include <optional>
 #include <span>
+#include <sstream>
+#include <iomanip>
+extern "C" {
+#include <libavutil/avstring.h>
+}
 
 namespace patch {
 namespace {
@@ -132,7 +140,7 @@ void check_descriptive_atoms(const std::vector<Atom>& fields) {
                 " iloc iinf iref idat pitm iprp ipco ipma colr gama mdcv clli pasp clap fiel chan "
                 " wave enda avcC hvcC lhvC av1C vpcC dvcC dvvC sv3d st3d esds glbl ";
             require(structural.find(" " + entry.type + " ") == std::string_view::npos,
-                    "unsupported structural atom in user data " + entry.type);
+                    "unsupported structural atom in user data " + printable(entry.type));
             if (entry.type == "meta") check_meta(entry.data);
         }
     }
@@ -273,11 +281,281 @@ PcmFormat pcm_description(const Bytes& b,uint32_t scale) {
     return pcm;
 }
 
+const Bytes& dnx_extension(const Track& track,std::string_view type,size_t size) {
+    const auto it=std::find_if(track.video_extensions.begin(),track.video_extensions.end(),
+                               [type](const Atom& atom){ return atom.type==type; });
+    require(it!=track.video_extensions.end() && !it->extended_size && it->data.size()==size,
+            "Missing or invalid DNx "+std::string(type)+" extension.");
+    return it->data;
+}
+
+std::string_view compressor_name(const Track& track) {
+    const auto& entry=track.description;
+    return {reinterpret_cast<const char*>(entry.data()+51),entry[50]};
+}
+
+// Thin rasters code 3/4 of the picture width. Resolve gives them the full width in the sample entry
+// and 4/3 of that in ARES and tapt, so the MOV and its coding units disagree on the picture size.
+bool dnx_thin_raster(const Track& track,uint32_t cid) {
+    return cid==1244 || cid==1258 || cid==1259 || cid==1260 ||
+           (track.width==1440 && track.height==1080) || (track.width==960 && track.height==720);
+}
+
+// Resolve marks its 1080i movies progressive in APRG, while ARES declares two fields. read_sample()
+// then requires both field units in every stored sample, and the decoder must report interlaced frames.
+bool resolve_scan_label(const Track& track,uint32_t scan,uint32_t fields) {
+    const auto name=compressor_name(track);
+    return scan==1 && fields==2 && name.starts_with("Avid DNxHD ") && name.find("1080i")!=name.npos;
+}
+
+void check_dnx_description(Track& track) {
+    const auto& b=track.description;
+    require(b.size()>=86 && !u32(b,8) && !u16(b,12) && !u32(b,16) &&
+            u32(b,36)==0x00480000 && u32(b,40)==0x00480000 && !u32(b,44) &&
+            u16(b,48)==1 && b[50]<=31 && u16(b,82)==24 && u16(b,84)==0xffff,
+            "Unsupported DNx video sample entry header.");
+    require(std::all_of(b.begin()+51+b[50],b.begin()+82,[](uint8_t byte){ return byte==0; }),
+            "Invalid DNx compressor name padding.");
+    track.width=u16(b,32);
+    track.height=u16(b,34);
+    bool terminator=false;
+    track.video_extensions=atoms(b,86,b.size(),0,&terminator);
+    require(terminator,"Missing DNx sample entry terminator.");
+    const bool hr=track.codec=="AVdh";
+    track.picture.codec=hr ? PictureCodec::DnxHR : PictureCodec::DnxHD;
+    require(hr || !dnx_thin_raster(track,u32(dnx_extension(track,"ARES",112),8)),
+            "This DNxHD type stores a narrower picture. Hot/Splice doesn't support it in a MOV.");
+    require(vc3::supported_raster(track.picture.codec,track.width,track.height),"Unsupported DNx picture size.");
+    allow(track.video_extensions,hr ? " ACLR ADHR colr pasp fiel clap gama mdcv clli rowb " :
+                                      " ACLR APRG ARES colr pasp fiel clap gama mdcv clli ");
+    const auto& aclr=dnx_extension(track,"ACLR",16);
+    const auto range=u32(aclr,8);
+    require(tag(aclr,0)=="ACLR" && tag(aclr,4)=="0001" && (range==1 || range==2) && !u32(aclr,12),
+            "Invalid DNx ACLR version, range or reserved field.");
+    track.dnx_range=uint8_t(range);
+    if (hr) {
+        const auto& adhr=dnx_extension(track,"ADHR",24);
+        require(tag(adhr,0)=="0001","Unsupported DNx ADHR version.");
+    } else {
+        const auto& aprg=dnx_extension(track,"APRG",16);
+        const auto& ares=dnx_extension(track,"ARES",112);
+        const auto scan=u32(aprg,8),fields=u32(ares,20);
+        require(tag(aprg,0)=="APRG" && tag(aprg,4)=="0001" && (scan==1 || scan==2) && !u32(aprg,12),
+                "Invalid DNx APRG version, scan or reserved field.");
+        const auto format=fields==2 ? 4u : track.height==1080 ? 5u : 6u;
+        require(tag(ares,0)=="ARES" && tag(ares,4)=="0001" && (fields==1 || fields==2) &&
+                (scan==fields || resolve_scan_label(track,scan,fields)) &&
+                u32(ares,12)==track.width && u32(ares,16)==track.height/fields && !u32(ares,24) &&
+                u32(ares,28)==format &&
+                std::all_of(ares.begin()+32,ares.end(),[](uint8_t byte){return byte==0;}),
+                "Invalid DNx ARES version, raster, fields or format for APRG scan, or nonzero reserved fields.");
+        if (fields==2) track.field_type=1;
+    }
+    for (const auto& atom:track.video_extensions) {
+        const auto& data=atom.data;
+        require(!atom.extended_size,"Unsupported extended DNx "+atom.type+" extension.");
+        if (atom.type=="pasp") {
+            require(data.size()==8 && u32(data,0) && u32(data,0)<=INT32_MAX && u32(data,4) && u32(data,4)<=INT32_MAX,
+                    "Invalid DNx pixel aspect.");
+            track.dnx_pixel_aspect={u32(data,0),u32(data,4)};
+        }
+        if (atom.type=="rowb")
+            require(data.size()==4 && u32(data,0),"Invalid DNx rowb extension.");
+        if (atom.type=="fiel") {
+            if (track.field_type)
+                require(data==Bytes{2,1},"DNx fiel must signal top-coded, top-displayed scan.");
+            else
+                require(data==Bytes{1,0},"DNx fiel must signal progressive scan.");
+        }
+        if (atom.type=="clap") {
+            check_clap(data,track.width,track.height);
+            require(uint64_t(u32(data,0))==uint64_t(track.width)*u32(data,4) &&
+                    uint64_t(u32(data,8))==uint64_t(track.height)*u32(data,12) &&
+                    !u32(data,16) && !u32(data,24),"DNx clean aperture must match the coded raster.");
+        }
+        if (atom.type=="colr") {
+            const bool nclx=data.size()==11 && tag(data,0)=="nclx";
+            require((data.size()==10 && tag(data,0)=="nclc") || nclx,"Invalid DNx colr extension.");
+            // Primaries and transfer are labels that VC-3 does not carry. They stay as the master
+            // has them. read_dnx_frames() checks the matrix against the coding units.
+            const auto primaries=u16(data,4),transfer=u16(data,6);
+            require(((primaries>=1 && primaries<=12) || primaries==22) && primaries!=3 &&
+                    transfer>=1 && transfer<=18 && transfer!=3,"Invalid DNx colr primaries or transfer.");
+            require(!nclx || data[10]==(range==2 ? 0x80 : 0),"DNx nclx range disagrees with ACLR.");
+        }
+        if (atom.type=="gama") require(data.size()==4 && u32(data,0),"Invalid DNx gama extension.");
+        if (atom.type=="mdcv") require(data.size()==24,"Invalid DNx mdcv extension.");
+        if (atom.type=="clli") require(data.size()==4,"Invalid DNx clli extension.");
+    }
+    const auto [horizontal,vertical]=track.dnx_pixel_aspect;
+    require(hr || horizontal==vertical,"DNxHD pixel aspect must be square.");
+}
+
+struct DepthLabel {
+    uint32_t cid;
+    uint8_t depth, container_depth;
+    std::string_view compressor;
+};
+
+// Known writers whose ADHR depth differs from their pictures. Resolve writes 12-bit for every DNxHR
+// type, and QuickTime wrote 10-bit for 12-bit HQX. read_sample() requires one depth code in every
+// stored coding unit and the decoder must return that depth. The bitstream therefore settles the
+// depth without the label. The output keeps the master's label, and the donor's entry must match it.
+constexpr DepthLabel depth_labels[] {
+    {1274,8,12,"Avid DNxHR LB 12-bit"},
+    {1273,8,12,"Avid DNxHR SQ 12-bit"},
+    {1272,8,12,"Avid DNxHR HQ 12-bit"},
+    {1271,10,12,"Avid DNxHR HQX 10-bit"},
+    {1270,10,12,"Avid DNxHR 444 10-bit"},
+    {1271,12,10,"DNxHR HQX"},
+};
+
+bool known_depth_label(const Track& track,const PictureFacts& facts,unsigned container_depth) {
+    return std::any_of(std::begin(depth_labels),std::end(depth_labels),[&](const DepthLabel& label) {
+        return label.cid==facts.cid && label.depth==facts.depth && label.container_depth==container_depth &&
+               label.compressor==compressor_name(track);
+    });
+}
+
+// Track geometry must be the coded width, or that width scaled by the pixel aspect to within one
+// pixel. The value stays as the master has it, and the donor must match.
+bool dnx_display_width(const Track& track,uint32_t fixed) {
+    const auto coded=uint64_t(track.width)<<16;
+    const auto [horizontal,vertical]=track.dnx_pixel_aspect;
+    if (horizontal==vertical) return fixed==coded;
+    const auto scaled=coded*horizontal/vertical;
+    return fixed==coded || (fixed<=scaled+65536 && scaled<=uint64_t(fixed)+65536);
+}
+
+void check_dnx_color(const Track& track,const PictureFacts& facts) {
+    const auto colr=std::find_if(track.video_extensions.begin(),track.video_extensions.end(),
+                                 [](const Atom& atom){ return atom.type=="colr"; });
+    const bool declared=colr!=track.video_extensions.end();
+    if (facts.chroma==PictureChroma::Rgb444) {
+        require(track.dnx_range==2 && !declared,"DNx RGB requires full range and no colr override.");
+        return;
+    }
+    // VC-3 has one code for the BT.709 and BT.601 matrices. SD writers use it with a BT.601 colr.
+    const auto matrix=declared ? u16(colr->data,8) : 1;
+    require(facts.color_volume ? declared && matrix==9 : matrix==1 || (matrix==6 && track.height<=576),
+            std::string("DNx colr matrix disagrees with the VC-3 colour volume. The pictures say ")+
+            (facts.color_volume ? "Rec.2020" : "Rec.709")+" and the MOV color tag doesn't. Export again from software that writes both.");
+}
+
+// ADHR repeats the coding unit's colour volume. Code 3 means the volume is declared elsewhere.
+// Resolve writes it for P3, with the primaries in colr and BT.709 matrix coding.
+bool dnx_volume_label(const Track& track,const PictureFacts& facts,unsigned volume) {
+    return volume==facts.color_volume || (volume==3 && !facts.color_volume && facts.chroma!=PictureChroma::Rgb444 &&
+           std::any_of(track.video_extensions.begin(),track.video_extensions.end(),
+                       [](const Atom& atom){ return atom.type=="colr"; }));
+}
+
+void read_dnx_frames(const File& file,Track& track) {
+    const auto height=uint32_t(track.height)<<16;
+    require(dnx_display_width(track,track.display_width) && track.display_height==height,
+            "DNx display raster must match the coded raster and pixel aspect.");
+    for (const auto& aperture:track.apertures)
+        require(dnx_display_width(track,u32(aperture.data,4)) && u32(aperture.data,8)==height,
+                "DNx track aperture must match the coded raster and pixel aspect.");
+    const auto codec=track.picture.codec;
+    const bool hr=codec==PictureCodec::DnxHR;
+    const auto& format=hr ? dnx_extension(track,"ADHR",24) : dnx_extension(track,"ARES",112);
+    bool first=true;
+    for (const auto packet:track.frames) {
+        const auto facts=vc3::read_sample(file,packet,codec,track.width,track.height,track.field_type!=0);
+        require(u32(format,hr ? 4 : 8)==facts.cid,"DNx MOV compression ID (CID) disagrees with the VC-3 coding unit.");
+        if (hr) {
+            const auto code=u32(format,12);
+            require(code>=1 && code<=3,"Invalid DNx ADHR depth.");
+            const auto depth=6+2*code;
+            if (depth!=facts.depth) {
+                require(known_depth_label(track,facts,depth),"DNx ADHR depth disagrees with the VC-3 coding unit.");
+                track.dnx_container_depth=uint8_t(depth);
+            }
+            const auto transform=facts.is_444() && facts.chroma!=PictureChroma::Rgb444 ? 1u : 0u;
+            require(u32(format,8)==(facts.is_444() ? 2u : 0u) && u32(format,16)>>16==transform &&
+                    dnx_volume_label(track,facts,u32(format,16)&0xffff) && !u32(format,20),
+                    "DNx ADHR subsampling, colour transform, colour volume or alpha disagrees with the VC-3 coding unit.");
+        }
+        if (first) {
+            track.picture=facts;
+            require(vc3::supported_rate(facts,track.scale,track.delta),"Unsupported DNx frame rate.");
+            check_dnx_color(track,facts);
+            first=false;
+        }
+        require(facts.is_rgb()==track.picture.is_rgb(),
+                "The DNx 4:4:4 pictures mix RGB and YCbCr. Export the file again with one color model.");
+        require(facts==track.picture,"DNx coding-unit picture format or size changes between stored samples.");
+    }
+
+    // A known mislabeled writer has already matched by its exact compressor name.
+    if (track.dnx_container_depth) return;
+    const auto compressor=compressor_name(track);
+    // Check explicit depth labels without relying on them for format detection.
+    const auto native_label=std::to_string(track.picture.depth)+"-bit";
+    for (const auto label: {std::string_view("8-bit"),std::string_view("10-bit"),std::string_view("12-bit")}) {
+        if (compressor.find(label)!=std::string_view::npos)
+            require(label==native_label,
+                    "DNx compressor name bit depth disagrees with the VC-3 coding units.");
+    }
+}
+
+void check_cineform_description(Track& track) {
+    const auto& b=track.description;
+    require(b.size()>=86 && !u32(b,8) && !u16(b,12) && !u32(b,16) && tag(b,20)=="FFMP" &&
+            u32(b,24)==0x200 && u32(b,28)==0x200 &&
+            u32(b,36)==0x00480000 && u32(b,40)==0x00480000 && !u32(b,44) &&
+            u16(b,48)==1 && b[50]<=31 && u16(b,82)==24 && u16(b,84)==0xffff,
+            "Unsupported CineForm video sample entry header. Use the qualified FFmpeg MOV layout.");
+    const std::string_view compressor(reinterpret_cast<const char*>(b.data()+51),b[50]);
+    require(compressor.starts_with("Lavc") && compressor.ends_with(" cfhd") && compressor.size()>9 &&
+            compressor.substr(4,compressor.size()-9).find_first_not_of("0123456789.")==compressor.npos &&
+            std::all_of(b.begin()+51+b[50],b.begin()+82,[](uint8_t byte) { return byte==0; }),
+            "Unsupported CineForm compressor name or padding.");
+    track.width=u16(b,32);
+    track.height=u16(b,34);
+    const bool sd=track.width==720 && (track.height==480 || track.height==486 || track.height==576);
+    const bool hd=(track.width==1280 && track.height==720) ||
+                  ((track.width==1920 || track.width==2048) && track.height==1080);
+    const bool uhd=(track.width==3840 || track.width==4096) && track.height==2160;
+    const bool eight_k=(track.width==7680 || track.width==8192) && track.height==4320;
+    require(sd || hd || uhd || eight_k,"Unsupported CineForm raster.");
+    track.picture.codec=PictureCodec::CineForm;
+    track.picture.width=track.width;
+    track.picture.height=track.height;
+    track.video_extensions=atoms(b,86,b.size(),0,nullptr,false);
+    allow(track.video_extensions," fiel pasp colr ");
+    for (const auto& atom:track.video_extensions) {
+        require(!atom.extended_size,"Unsupported extended CineForm sample-entry atom.");
+        if (atom.type=="fiel")
+            require(atom.data==Bytes{1,0},"CineForm fiel must signal progressive scan.");
+        if (atom.type=="pasp")
+            require(atom.data.size()==8 && u32(atom.data,0)==1 && u32(atom.data,4)==1,
+                    "CineForm pixel aspect must be 1:1.");
+        if (atom.type=="colr") {
+            constexpr uint16_t allowed_colors[][3]{{1,1,1},{6,6,6},{5,6,5},{5,5,5}};
+            require(atom.data.size()==10 && tag(atom.data,0)=="nclc" &&
+                    std::any_of(std::begin(allowed_colors),std::end(allowed_colors),[&](const auto& color) {
+                        return u16(atom.data,4)==color[0] && u16(atom.data,6)==color[1] &&
+                               u16(atom.data,8)==color[2];
+                    }),"Unsupported CineForm colour declaration. Use qualified BT.709 or BT.601 nclc.");
+        }
+    }
+}
+
 void check_description(const Bytes& b, TrackIndex kind, Track& t) {
     require(b.size() >= 16 && u32(b,0) == b.size() && u16(b,14) == 1,
             "invalid sample description or data reference");
     auto codec = tag(b,4);
     if (kind == Video) {
+        if (codec=="AVdn" || codec=="AVdh") {
+            check_dnx_description(t);
+            return;
+        }
+        if (codec=="CFHD") {
+            check_cineform_description(t);
+            return;
+        }
         prores::read_description(t);
         bool terminator=false;
         t.video_extensions = atoms(b,86,b.size(),0,&terminator);
@@ -292,10 +570,14 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
             if (a.type == "pasp")
                 require(a.data.size() == 8 && u32(a.data,0) && u32(a.data,4) &&
                         u32(a.data,0) <= INT32_MAX && u32(a.data,4) <= INT32_MAX,"invalid pasp pixel aspect");
-            if (a.type == "colr")
-                require((a.data.size() == 10 && tag(a.data,0) == "nclc") ||
-                        (a.data.size() == 11 && tag(a.data,0) == "nclx" && !(a.data[10]&0x7f)),
+            if (a.type == "colr") {
+                const auto color_type=tag(a.data,0);
+                const bool icc=(color_type=="prof" || color_type=="rICC") && a.data.size()>=132 &&
+                    u32(a.data,4)==a.data.size()-4 && tag(a.data,40)=="acsp";
+                require((a.data.size()==10 && color_type=="nclc") ||
+                        (a.data.size()==11 && color_type=="nclx" && !(a.data[10]&0x7f)) || icc,
                         "unsupported color atom colr");
+            }
             if (a.type == "clap") check_clap(a.data,u16(b,32),u16(b,34));
             if (a.type == "gama") require(a.data.size() == 4 && u32(a.data,0),"invalid gama");
             if (a.type == "mdcv") require(a.data.size() == 24,"invalid mdcv");
@@ -319,8 +601,12 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
     } else if (kind == Audio) {
         t.pcm=pcm_description(b,t.scale);
     } else {
-        require(codec=="tmcd" && b.size()>=36 && u32(b,16)==0 &&
-                u32(b,20)<=1 && u32(b,24)==t.scale && (u32(b,32)&0xffffff)==0,
+        // QuickTime ends the entry after one reserved byte. Other writers pad it to 36 bytes.
+        // Flag 4 permits negative timecode. The start value must still lie within one day.
+        const bool short_entry=b.size()==34;
+        require(codec=="tmcd" && (short_entry || b.size()>=36) && u32(b,16)==0 &&
+                (u32(b,20)<=1 || u32(b,20)==4) && u32(b,24)==t.scale && !b[33] &&
+                (short_entry || !u16(b,34)),
                 "expected supported timecode description");
         t.drop_frame=u32(b,20)==1;
         t.nominal_fps=b[32];
@@ -335,7 +621,7 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
             require((t.nominal_fps==30 || t.nominal_fps==60 || t.nominal_fps==120) &&
                     uint64_t(t.scale)*1001==uint64_t(t.timecode_delta)*nominal*1000,
                     "Drop-frame timecode requires 29.97, 59.94, or 119.88 fps.");
-        auto extensions = atoms(b,36,b.size());
+        auto extensions = atoms(b,short_entry ? b.size() : 36,b.size());
         allow(extensions," name udta meta ");
         check_descriptive_atoms(extensions);
         for (const auto& extension : extensions)
@@ -423,7 +709,15 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     const auto& tkhd = track.one("tkhd").data;
     const auto tkhd_extra=header_extension(tkhd,84);
     const auto display_duration=duration_at(tkhd,20,tkhd_extra);
-    require(!(u32(tkhd,0)&0x00fffff8u) && display_duration<=movie_duration &&
+    // Resolve rounds sound up to the next movie clock tick and the movie duration down.
+    const uint64_t rounding=kind==Audio && movie_duration<uint64_t(INT64_MAX);
+    if (display_duration>movie_duration+rounding) {
+        const char* names[]{"picture","sound","timecode","extra"};
+        throw std::runtime_error(std::string("The ")+names[kind]+" track runs past the end of the movie. "
+                                 "Export the movie again so its tracks end together.");
+    }
+    const bool poster=u32(tkhd,0)&8;
+    require(!(u32(tkhd,0)&0x00fffff0u) &&
             (kind==Opaque || (!u16(tkhd,32+tkhd_extra) && (kind==Audio || !u16(tkhd,34+tkhd_extra)))),
             "unsupported track header");
     unity_matrix(tkhd,40+tkhd_extra);
@@ -495,10 +789,11 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     auto& dinf = minf.one("dinf");
     allow(dinf.children," dref ");
     const Bytes local{0,0,0,0,0,0,0,1,0,0,0,12,'u','r','l',' ',0,0,0,1};
-    require(dinf.one("dref").data == local, "external or unsupported data reference");
+    // QuickTime writes a self-contained alias where other writers use a self-contained URL.
+    const Bytes local_alias{0,0,0,0,0,0,0,1,0,0,0,12,'a','l','i','s',0,0,0,1};
+    const auto& reference=dinf.one("dref").data;
+    require(reference==local || reference==local_alias, "external or unsupported data reference");
     auto& tbl = table(track);
-    allow(tbl.children,kind==Opaque ? " stsd stts stsc stsz stco co64 stss ctts sdtp sgpd sbgp " :
-                                      " stsd stts stsc stsz stco co64 stss ctts ");
     const auto& sd = tbl.one("stsd").data;
     const auto descriptions=u32(sd,4);
     require(u32(sd,0)==0 && descriptions && (kind==Opaque || descriptions==1),
@@ -512,8 +807,15 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         t.description.assign(sd.begin()+8, sd.end());
         check_description(t.description,kind,t);
     }
+    // Bit 3 is QuickTime's track-in-poster flag, which its DNx movies set. Other writers use the bit
+    // to say the track size is only an aspect ratio, so other picture formats keep refusing it.
+    require(!poster || kind==Opaque || kind==Timecode || t.picture.is_dnx(),"unsupported track header");
+    // The picture format is known only after the sample description is read.
+    allow(tbl.children,kind==Opaque ? " stsd stts stsc stsz stco co64 stss ctts sdtp sgpd sbgp " :
+                        kind==Video && t.picture.is_dnx() ? " stsd stts stsc stsz stco co64 stss ctts sdtp " :
+                                      " stsd stts stsc stsz stco co64 stss ctts ");
     for (const auto& aperture:t.apertures)
-        if (aperture.type=="enof")
+        if (aperture.type=="enof" && !t.picture.is_dnx())
             require(u32(aperture.data,4)==(uint32_t(t.width)<<16) &&
                     u32(aperture.data,8)==(uint32_t(t.height)<<16),
                     "tapt enof differs from the coded raster");
@@ -600,7 +902,8 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
                 uint32_t size = fixed ? fixed : u32(sz,12+size_t(sample+i)*4);
                 if (kind==Video) {
                     require(size >= 36 && size <= std::min(max_video_sample,mdat.offset+mdat.size-start-length),
-                            "invalid ProRes sample extent");
+                            t.picture.is_dnx() ? "invalid DNx sample extent" :
+                            t.picture.is_cineform() ? "invalid CineForm sample extent" : "invalid ProRes sample extent");
                     t.frames.push_back({start+length,size});
                 } else require(size<=mdat.offset+mdat.size-start-length,"An untouched sample extends outside the media data.");
                 length += size;
@@ -622,6 +925,13 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
             }
             continue;
         }
+        if (a.type=="sdtp") {
+            // One value for every picture, with no dependency on others, stays true after a replacement.
+            require(a.data.size()==4+uint64_t(t.samples) && !u32(a.data,0) && (a.data[4]>>4&3)!=1 &&
+                    std::all_of(a.data.begin()+4,a.data.end(),[&](uint8_t value) { return value==a.data[4]; }),
+                    "The picture dependency table is invalid or varies.");
+            continue;
+        }
         if (a.type=="ctts") {
             const auto entries=u32(a.data,4);
             require(kind==Video && (u32(a.data,0)==0 || u32(a.data,0)==0x01000000) &&
@@ -629,7 +939,9 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
             uint64_t covered=0;
             for (uint32_t i=0;i<entries;++i) {
                 const size_t p=8+size_t(i)*8;
-                require(!u32(a.data,p+4),"Picture display and decode times differ. Export constant-rate intraframe ProRes.");
+                require(!u32(a.data,p+4),t.picture.is_dnx() ? "DNx picture display and decode times differ." :
+                        t.picture.is_cineform() ? "CineForm picture display and decode times differ." :
+                        "Picture display and decode times differ. Export constant-rate intraframe ProRes.");
                 covered+=u32(a.data,p);
             }
             require(covered==t.samples,"The picture composition table does not cover every frame.");
@@ -639,7 +951,8 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         require(kind == Video && !u32(a.data,0) && u32(a.data,4) == sample &&
                 a.data.size() == 8 + uint64_t(sample)*4, "unsupported sync sample table");
         for (uint32_t i=0; i<sample; ++i)
-            require(u32(a.data,8+size_t(i)*4) == i+1, "all ProRes samples must be sync");
+            require(u32(a.data,8+size_t(i)*4) == i+1, t.picture.is_dnx() ? "all DNx samples must be sync" :
+                    t.picture.is_cineform() ? "all CineForm samples must be sync" : "all ProRes samples must be sync");
     }
     return t;
 }
@@ -678,7 +991,16 @@ Bytes Atom::encode() const {
     return result;
 }
 
-Movie::Movie(const File& input,MovieUse use) : file(input) {
+Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice_phase phase) : file(input) {
+    if (mxf::detects(file)) {
+#ifdef HOTSPLICE_MXF_WRITE
+        load_mxf(callbacks,phase);
+        require(use!=MovieUse::AudioDonor || tracks[Audio].id,"The donor has no supported linear PCM track. Export the patch as PCM audio.");
+        return;
+#else
+        throw std::runtime_error("MXF is read-only. Use inspect or describe to inventory it.");
+#endif
+    }
     Span mdat{};
     uint64_t metadata_bytes=0;
     for (uint64_t pos = 0; pos < file.size();) {
@@ -766,9 +1088,11 @@ Movie::Movie(const File& input,MovieUse use) : file(input) {
     }
     auto& v = tracks[Video];
     const auto& t = tracks[Timecode];
-    if (use==MovieUse::AudioDonor)
+    if (use==MovieUse::AudioDonor) {
+        require(!v.picture.is_cineform(),"A CineForm MOV is unqualified as a PCM donor. Export the patch as PCM audio.");
+        require(!v.picture.is_dnx(),"A DNx MOV is unqualified as a PCM donor. Export the patch as PCM audio.");
         require(tracks[Audio].id,"The donor has no supported linear PCM track. Export the patch as PCM audio.");
-    else if (use==MovieUse::Inspect)
+    } else if (use==MovieUse::Inspect)
         require(v.id || tracks[Audio].id,"The MOV has no supported picture or PCM track.");
     else require(v.id,"The file has no picture track. Choose a MOV with ProRes video.");
     require(!links[Video] || links[Video]==t.id,"expected linked video timecode");
@@ -796,8 +1120,192 @@ Movie::Movie(const File& input,MovieUse use) : file(input) {
     std::sort(spans.begin(),spans.end(),[](Span lhs,Span rhs){ return lhs.offset < rhs.offset; });
     for (size_t i=1;i<spans.size();++i)
         require(spans[i-1].offset+spans[i-1].size <= spans[i].offset, "overlapping media chunks");
-    if (v.id) prores::read_frames(file,v);
+    if (v.picture.is_dnx()) read_dnx_frames(file,v);
+    else if (v.picture.is_cineform()) {
+        require(v.display_width==(uint32_t(v.width)<<16) && v.display_height==(uint32_t(v.height)<<16) &&
+                v.apertures.empty(),"CineForm requires the coded display raster without track aperture atoms.");
+        const std::pair<unsigned,unsigned> rates[]{
+            {24000,1001},{24,1},{25,1},{30000,1001},{30,1},{48000,1001},{48,1},{50,1},
+            {60000,1001},{60,1},{100,1},{120000,1001},{120,1}};
+        require(std::any_of(std::begin(rates),std::end(rates),[&](const auto& rate) {
+            return uint64_t(v.scale)*rate.second==uint64_t(v.delta)*rate.first;
+        }),"Unsupported CineForm frame rate.");
+        cfhd::read_frames(file,v,callbacks,phase);
+    } else if (v.id) prores::read_frames(file,v);
 }
+
+bool is_numeric_color(const Bytes& data) {
+    return data.size()>=10 && (tag(data,0)=="nclc" || tag(data,0)=="nclx");
+}
+
+namespace {
+std::string_view camera_field(std::string_view key) {
+    for (std::string_view prefix : {"com.apple.quicktime.","com.apple.proapps."})
+        if (key.starts_with(prefix)) key.remove_prefix(prefix.size());
+    using Field = std::pair<std::string_view,std::string_view>;
+    static constexpr Field fields[]{
+        {"make","camera_make"}, {"manu","camera_make"}, {"\xa9" "mak","camera_make"},
+        {"model","camera_model"}, {"modl","camera_model"}, {"\xa9" "mod","camera_model"},
+        {"\xa9" "mdl","camera_model"}, {"camera.identifier","camera_identifier"},
+        {"camera.lens_model","lens"}, {"lens","lens"}, {"lens_model","lens"},
+        {"reel","reel"}, {"reel_name","reel"}, {"scene","scene"}, {"scen","scene"},
+        {"take","take"}, {"vendor","vendor"}, {"vndr","vendor"},
+        {"log_gamut","log_gamut"}, {"camera.log_gamut","log_gamut"},
+        {"color_space","color_space_tag"}, {"camera.log","log_gamut"},
+        {"dolby_vision","dolby_vision"}, {"dolby_vision_profile","dolby_vision"}};
+    const auto found=std::find_if(std::begin(fields),std::end(fields),
+        [key](const Field& entry) { return entry.first==key; });
+    return found==std::end(fields) ? std::string_view{} : found->second;
+}
+
+bool hidden(int32_t value) {
+    return value<32 || (value>=127 && value<=159) || value==0x061c || (value>=0x200b && value<=0x200f) ||
+           (value>=0x2028 && value<=0x202e) || (value>=0x2060 && value<=0x206f) || value==0xfeff;
+}
+
+std::string preview_text(std::span<const uint8_t> bytes) {
+    // Clip text can be arbitrary. Suppress non-printing control and direction
+    // marks so metadata cannot impersonate another line of the preview.
+    if (bytes.empty()) return "present (empty)";
+    if (bytes.size()>120) return "present (value exceeds preview length)";
+    auto* cursor=bytes.data();
+    const auto* end=cursor+bytes.size();
+    while (cursor<end) {
+        int32_t value=0;
+        if (av_utf8_decode(&value,&cursor,end,0)<0 || hidden(value))
+            return "present (non-displayable text)";
+    }
+    return {bytes.begin(),bytes.end()};
+}
+
+void add_tag(ClipTags& tags,std::string_view field,std::string value) {
+    if (field.empty()) return;
+    size_t count=0;
+    for (const auto& [key,previous]:tags) {
+        if (key!=field) continue;
+        if (previous==value) return;
+        ++count;
+    }
+    if (count<2) tags.emplace_back(field,std::move(value));
+    else if (count==2) tags.emplace_back(field,"additional values present");
+}
+
+void inline_tags(ClipTags& tags,const Bytes& bytes) {
+    const auto fields=atoms(bytes,u32(bytes,0)==0 ? 4 : 0,bytes.size(),0,nullptr,false);
+    const Atom* keys=nullptr;
+    const Atom* items=nullptr;
+    bool indexed=false;
+    for (const auto& field:fields) {
+        if (field.type=="hdlr") indexed=tag(field.data,8)=="mdta";
+        if (field.type=="keys") keys=&field;
+        if (field.type=="ilst") items=&field;
+    }
+    std::vector<Atom> names;
+    if (indexed && keys) names=atoms(keys->data,8,keys->data.size(),0,nullptr,false);
+    if (!items) return;
+    for (const auto& item:atoms(items->data,0,items->data.size(),0,nullptr,false)) {
+        auto key=std::string_view(item.type);
+        if (indexed) {
+            const auto index=u32(Bytes(item.type.begin(),item.type.end()),0);
+            if (!index || index>names.size() || names[index-1].type!="mdta") continue;
+            const auto& name=names[index-1].data;
+            if (name.empty()) continue;
+            key={reinterpret_cast<const char*>(name.data()),name.size()};
+        }
+        const auto field=camera_field(key);
+        if (field.empty()) continue;
+        for (const auto& value:atoms(item.data,0,item.data.size(),0,nullptr,false)) {
+            if (value.type!="data") continue;
+            const auto encoding=u32(value.data,0);
+            const auto payload=std::span(value.data).subspan(8);
+            if (encoding==1) add_tag(tags,field,preview_text(payload));
+            else if ((encoding==21 || encoding==22) && !payload.empty() && payload.size()<=8) {
+                uint64_t number=(encoding==21 && (payload.front()&128)) ? UINT64_MAX : 0;
+                for (auto byte:payload) number=(number<<8)|byte;
+                add_tag(tags,field,encoding==21 ? std::to_string(std::bit_cast<int64_t>(number)) :
+                                                  std::to_string(number));
+            } else add_tag(tags,field,"present (opaque value)");
+        }
+    }
+}
+
+void descriptive_tags(ClipTags& tags,const std::vector<Atom>& fields) {
+    for (const auto& field:fields) {
+        if (field.type=="meta") inline_tags(tags,field.data);
+        else if (field.type=="udta") {
+            for (const auto& entry:field.children) {
+                if (entry.type=="meta") inline_tags(tags,entry.data);
+                else {
+                    const auto key=camera_field(entry.type);
+                    if (key.empty()) continue;
+                    auto text=std::span(entry.data);
+                    if (text.size()>=4 && u16(entry.data,0)==text.size()-4) text=text.subspan(4);
+                    add_tag(tags,key,preview_text(text));
+                }
+            }
+        } else if (field.type=="trak" || field.type=="mdia") descriptive_tags(tags,field.children);
+    }
+}
+}
+
+std::string terminal_text(const std::string& text) {
+    std::string result;
+    const auto* cursor=reinterpret_cast<const uint8_t*>(text.data());
+    const auto* end=cursor+text.size();
+    while (cursor<end) {
+        const auto* first=cursor;
+        int32_t value=0;
+        const bool valid=av_utf8_decode(&value,&cursor,end,0)>=0;
+        if (valid && !hidden(value)) result.append(first,cursor);
+        else result+="\xef\xbf\xbd";
+    }
+    return result;
+}
+
+ClipTags clip_tags(const Movie& movie) {
+    ClipTags tags;
+    if (!movie.file_meta.empty()) {
+        const auto header=u32(movie.file_meta,0)==1 ? 16u : 8u;
+        inline_tags(tags,Bytes(movie.file_meta.begin()+header,movie.file_meta.end()));
+    }
+    descriptive_tags(tags,movie.metadata.children);
+    descriptive_tags(tags,movie.tracks[Video].video_extensions);
+    const auto& timecode=movie.tracks[Timecode].description;
+    if (timecode.size()>36) {
+        for (const auto& field:atoms(timecode,36,timecode.size()))
+            if (field.type=="name") add_tag(tags,"timecode_reel",preview_text(std::span(field.data).subspan(4)));
+    }
+    return tags;
+}
+
+#ifdef HOTSPLICE_MXF_WRITE
+void Movie::load_mxf(const Callbacks& callbacks,hotsplice_phase phase) {
+    auto document=mxf::read_document(file,callbacks,phase);
+    const std::string_view wrapper=document->clip_wrapped ? "MXF OP-Atom" : "MXF OP1a";
+    uint32_t id=0;
+    const auto add=[&](Track track,size_t index) {
+        track.id=++id;
+        track.wrapper=wrapper;
+        if (index==tracks.size()) tracks.emplace_back();
+        tracks[index]=std::move(track);
+        track_order.push_back(index);
+    };
+    add(std::move(document->video),Video);
+    for (auto& sound:document->sounds) {
+        const bool first=sound.track.kind==Audio && !tracks[Audio].id;
+        add(std::move(sound.track),first ? size_t(Audio) : tracks.size());
+    }
+    if (document->clock.nominal_fps) {
+        add(document->clock,Timecode);
+        timecode=document->timecode;
+        timecode_frames=document->timecode_frames;
+        linked_timecode=true;
+    }
+    for (const auto& track:document->retained) add(track,tracks.size());
+    movie_scale=tracks[Video].scale;
+    mxf=std::move(document);
+}
+#endif
 
 bool matches_picture_clock(const Track& video,const Track& timecode) {
     return timecode.id &&
@@ -805,31 +1313,189 @@ bool matches_picture_clock(const Track& video,const Track& timecode) {
            uint64_t(video.delta)*timecode.scale==uint64_t(timecode.timecode_delta)*video.scale;
 }
 
+namespace {
+const Atom* find_extension(const Track& track,std::string_view type) {
+    const auto found=std::find_if(track.video_extensions.begin(),track.video_extensions.end(),
+                                  [&](const Atom& atom) { return atom.type==type; });
+    return found==track.video_extensions.end() ? nullptr : &*found;
+}
+
+// The three H.273 codes in a colr atom or ProRes frame header, in file order.
+constexpr const char* color_settings[]{"color primaries","transfer function","color matrix"};
+
+}
+
+std::string color_code_name(size_t setting,unsigned code) {
+    if (code==1) return "Rec.709";
+    if (code==2) return "unspecified";
+    if (code==5) return "Rec.601 625-line";
+    if (code==6) return "Rec.601 525-line";
+    if (code==9 && setting!=1) return "Rec.2020";
+    if (setting==0 && code==11) return "DCI-P3";
+    if (setting==0 && code==12) return "P3-D65";
+    if (setting==1 && code==16) return "PQ";
+    if (setting==1 && code==18) return "HLG";
+    return "code "+std::to_string(code);
+}
+
+namespace {
+void check_color_code(size_t setting,unsigned master,unsigned donor,const std::string& where) {
+    if (master==donor) return;
+    const std::string name=color_settings[setting],wanted=color_code_name(setting,master);
+    throw ColorMismatch("The "+name+where+(setting ? " differs" : " differ")+". The master has "+wanted+" and the fix has "+
+                        color_code_name(setting,donor)+". Set the "+name+" to "+wanted+" and export the fix again.");
+}
+
+// Every color and HDR value stays as the master has it, so the fix must declare the same ones.
+void check_color_settings(const Track& master,const Track& donor) {
+    const auto* wanted=find_extension(master,"colr");
+    const auto* actual=find_extension(donor,"colr");
+    if (!wanted!=!actual)
+        throw ColorMismatch(wanted ?
+            "The fix has no color tag. Turn on color tags with the master's color settings and export the fix again." :
+            "The master has no color tag and the fix has one. Turn off color tags and export the fix again.");
+    if (wanted && (!is_numeric_color(wanted->data) || !is_numeric_color(actual->data))) {
+        if (wanted->data!=actual->data)
+            throw ColorMismatch("The embedded ICC color profile differs. Embed the master's profile and export the fix again.");
+    } else if (wanted) {
+        for (size_t setting=0;setting<3;++setting)
+            check_color_code(setting,u16(wanted->data,4+2*setting),u16(actual->data,4+2*setting),"");
+        const auto range=[](const Atom& atom) -> std::string {
+            if (atom.data.size()!=11) return "not present";
+            return atom.data[10]&128 ? "full" : "video";
+        };
+        if (range(*wanted)!=range(*actual))
+            throw ColorMismatch("Color range differs (master "+range(*wanted)+", donor "+range(*actual)+
+                                "). Match the master's data range and export the fix again.");
+        if (wanted->data!=actual->data)
+            throw ColorMismatch("The color tag type differs. Export the fix with the same software as the master.");
+    }
+    const auto check=[&](const char* type,const std::string& setting,auto describe) {
+        const auto* expected=find_extension(master,type);
+        const auto* found=find_extension(donor,type);
+        if (!expected && !found) return;
+        if (!expected)
+            throw ColorMismatch("The fix has "+setting+" and the master has none. Turn that setting off and export the fix again.");
+        const auto value=describe(*expected);
+        if (!found)
+            throw ColorMismatch("The fix has no "+setting+". Set it to "+value+" and export the fix again.");
+        if (expected->data!=found->data)
+            throw ColorMismatch("The "+setting+" differs. The master has "+value+" and the fix has "+describe(*found)+
+                                ". Use the master's values and export the fix again.");
+    };
+    check("mdcv","HDR mastering display setting",mastering_display_name);
+    check("clli","HDR content light level setting",light_level_name);
+    check("gama","gamma setting",[](const Atom& atom) {
+        std::ostringstream value;
+        value<<std::fixed<<std::setprecision(3)<<u32(atom.data,0)/65536.0;
+        return value.str();
+    });
+}
+}
+
+std::string light_level_name(const Atom& clli) {
+    return "MaxCLL "+std::to_string(u16(clli.data,0))+" and MaxFALL "+std::to_string(u16(clli.data,2));
+}
+
+std::string mastering_display_name(const Atom& mdcv) {
+    // Green, blue and red primaries, then white, in units of 0.00002. Luminance is in 0.0001 nits.
+    struct Gamut { const char* name; std::array<uint16_t,8> points; };
+    constexpr Gamut gamuts[]{{"Rec.709",{15000,30000,7500,3000,32000,16500,15635,16450}},
+                             {"P3-D65",{13250,34500,7500,3000,34000,16000,15635,16450}},
+                             {"Rec.2020",{8500,39850,6550,2300,35400,14600,15635,16450}}};
+    std::array<uint16_t,8> points;
+    for (size_t i=0;i<points.size();++i) points[i]=u16(mdcv.data,2*i);
+    const auto gamut=std::find_if(std::begin(gamuts),std::end(gamuts),[&](const Gamut& entry) { return entry.points==points; });
+    std::ostringstream name;
+    if (gamut!=std::end(gamuts)) name<<gamut->name;
+    else {
+        name<<"custom primaries";
+        for (const auto point:points) name<<' '<<point/50000.0;
+    }
+    name<<std::setprecision(8)<<", "<<u32(mdcv.data,16)/10000.0<<" nits maximum, "
+        <<u32(mdcv.data,20)/10000.0<<" nits minimum";
+    return name.str();
+}
+
+// Decoders and file labels can look the same for both, so the wrong model would only show on screen.
+static void check_color_model(const Track& master,const Track& donor) {
+    if (!master.picture.is_dnx() || !master.picture.is_444() || !donor.picture.is_444() ||
+        master.picture.is_rgb()==donor.picture.is_rgb()) return;
+    const auto model=[](const Track& track) { return std::string(track.picture.is_rgb() ? "RGB" : "YCbCr"); };
+    throw ColorMismatch("The 4:4:4 color model differs. The master has "+model(master)+" pictures and the fix has "+
+                        model(donor)+" pictures. Export the fix again as "+model(master)+" 4:4:4.");
+}
+
 void check_video_compatibility(const Movie& master,const Movie& donor) {
     const auto& m = master.tracks[Video];
     const auto& d = donor.tracks[Video];
+    if (bool(master.mxf)!=bool(donor.mxf))
+        throw CompatibilityFailure("container_mismatch","The master and fix use different containers. Export the fix in the master's container.");
+    if (m.picture.codec!=d.picture.codec)
+        throw CompatibilityFailure("picture_codec_mismatch","The master and donor picture codec mappings differ.");
     if (uint64_t(m.delta)*d.scale!=uint64_t(d.delta)*m.scale)
-        throw CompatibilityFailure("picture_rate_mismatch","incompatible ProRes video timing");
+        throw CompatibilityFailure("picture_rate_mismatch",m.picture.is_dnx() ?
+                                   "incompatible DNx video timing" : m.picture.is_cineform() ?
+                                   "incompatible CineForm video timing" : "incompatible ProRes video timing");
+    if (master.mxf) {
+        if (m.wrapper!=d.wrapper)
+            throw CompatibilityFailure("container_mismatch","The MXF wrapping differs. Export the fix with the master settings.");
+        if (m.width!=d.width || m.height!=d.height)
+            throw CompatibilityFailure("picture_geometry_mismatch","The MXF picture size differs. Match the master.");
+        check_color_model(m,d);
+        if (m.codec!=d.codec || m.picture!=d.picture || m.prores_format!=d.prores_format)
+            throw CompatibilityFailure("picture_bitstream_mismatch","The MXF picture profile, scan, depth, colour or sample size differs. Match the master.");
+        if (m.description!=d.description)
+            throw CompatibilityFailure("picture_description_mismatch",
+                                       "The MXF picture descriptors differ. Export the fix with the master settings and writer.");
+        return;
+    }
+    if (m.picture.is_dnx()) {
+        check_color_model(m,d);
+        // A different color volume also changes the coding units, so name the setting first.
+        if (m.picture.cid==d.picture.cid) check_color_settings(m,d);
+        if (m.picture!=d.picture)
+            throw CompatibilityFailure("picture_bitstream_mismatch","DNx compression ID (CID), raster, scan, depth, color format or sample size differs.");
+        if (m.description!=d.description)
+            throw CompatibilityFailure("picture_description_mismatch","DNx sample entries differ. Match the export settings and writer.");
+        if (m.display_width!=d.display_width || m.display_height!=d.display_height)
+            throw CompatibilityFailure("picture_geometry_mismatch","DNx track display dimensions differ.");
+        if (m.apertures.size()!=d.apertures.size() ||
+            !std::equal(m.apertures.begin(),m.apertures.end(),d.apertures.begin(),[](const Atom& lhs,const Atom& rhs) {
+                return lhs.type==rhs.type && lhs.data==rhs.data && lhs.extended_size==rhs.extended_size;
+            }))
+            throw CompatibilityFailure("picture_geometry_mismatch","DNx track aperture metadata differs.");
+        return;
+    }
+    if (m.picture.is_cineform()) {
+        if (m.picture!=d.picture || m.cineform_qualities!=d.cineform_qualities)
+            throw CompatibilityFailure("picture_bitstream_mismatch",
+                                       "CineForm pixel format or quality differs. Match export settings.");
+        if (m.description!=d.description)
+            throw CompatibilityFailure("picture_description_mismatch",
+                                       "CineForm sample entries differ. Match export settings and writer.");
+        return;
+    }
     if (!prores::compatible_header(m,d))
         throw CompatibilityFailure("picture_description_mismatch","incompatible ProRes video description header");
     const auto compare = [](const std::vector<Atom>& lhs,const std::vector<Atom>& rhs,
                             std::string_view field,std::string_view prefix) {
         auto a = std::find_if(lhs.begin(),lhs.end(),[&](const Atom& item){return item.type == field;});
         auto b = std::find_if(rhs.begin(),rhs.end(),[&](const Atom& item){return item.type == field;});
-        if ((a==lhs.end())!=(b==rhs.end()) || (a!=lhs.end() && a->data!=b->data)) {
-            auto message="incompatible ProRes video field "+std::string(prefix)+std::string(field)+".";
-            if (field=="colr" || field=="gama" || field=="mdcv" || field=="clli")
-                message+=" Export the donor with the master's color and HDR settings.";
-            throw CompatibilityFailure("picture_metadata_mismatch",message);
-        }
+        if ((a==lhs.end())!=(b==rhs.end()) || (a!=lhs.end() && a->data!=b->data))
+            throw CompatibilityFailure("picture_metadata_mismatch",
+                                       "incompatible ProRes video field "+std::string(prefix)+std::string(field)+".");
     };
-    for (auto field : {"fiel","colr","pasp","clap","gama","mdcv","clli","glbl"})
+    check_color_settings(m,d);
+    for (auto field : {"fiel","pasp","clap","glbl"})
         compare(m.video_extensions,d.video_extensions,field,"");
     if (m.display_width!=d.display_width || m.display_height!=d.display_height)
         throw CompatibilityFailure("picture_geometry_mismatch","incompatible ProRes tkhd display dimensions");
     for (auto field : {"clef","prof","enof"}) compare(m.apertures,d.apertures,field,"tapt/");
+    for (size_t setting=0;setting<3;++setting)
+        check_color_code(setting,m.prores_format[setting+1],d.prores_format[setting+1]," inside the ProRes pictures");
     if (m.prores_format!=d.prores_format)
-        throw CompatibilityFailure("picture_bitstream_mismatch","incompatible ProRes bitstream color or format");
+        throw CompatibilityFailure("picture_bitstream_mismatch","incompatible ProRes bitstream color or format. Match the master's encoded color and picture settings.");
 }
 
 Atom Movie::mapped_metadata(const std::vector<std::vector<uint64_t>>& offsets,

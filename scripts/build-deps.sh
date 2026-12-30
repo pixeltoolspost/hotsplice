@@ -69,10 +69,18 @@ cd "$work"
 tar -xf "$distfiles/ffmpeg-9.0.2.tar.xz"
 tar -xf "$distfiles/json-c-0.19.tar.gz"
 
-configure=(--prefix="$prefix" --disable-gpl --enable-version3 --disable-nonfree
+# FFmpeg embeds its configure command in the library. Keep host-specific paths
+# out of the distributable static build and stage the install under the build root.
+ffmpeg_prefix=$prefix
+ffmpeg_install=()
+if [[ "$shared" == OFF ]]; then
+    ffmpeg_prefix=/usr/local
+    ffmpeg_install=(DESTDIR="$work/ffmpeg-install")
+fi
+configure=(--prefix="$ffmpeg_prefix" --disable-gpl --enable-version3 --disable-nonfree
     --disable-autodetect --disable-network --disable-programs --disable-doc
     --disable-avdevice --disable-avfilter --disable-swresample --disable-swscale
-    --disable-everything --enable-protocol=file --enable-demuxer=mov '--enable-decoder=prores,pcm_s24le'
+    --disable-everything --enable-protocol=file --enable-demuxer=mov,mxf '--enable-decoder=prores,dnxhd,cfhd,pcm_s24le'
     "${link[@]}")
 # Bash 3.2 treats an empty array as unset under nounset.
 configure+=("${cross[@]+${cross[@]}}")
@@ -81,8 +89,12 @@ printf '\n' >> "$work/ffmpeg-configure.txt"
 (cd ffmpeg-9.0.2
  ./configure "${configure[@]}"
  make -j "$jobs"
- make install
+ make install "${ffmpeg_install[@]+${ffmpeg_install[@]}}"
 )
+if [[ "$shared" == OFF ]]; then
+    mkdir -p "$prefix"
+    cp -R "$work/ffmpeg-install$ffmpeg_prefix/." "$prefix/"
+fi
 if [[ "$target" == windows ]]; then
     cmake -S json-c-0.19 -B json-c-build "${cmake_cross[@]}" \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
@@ -99,7 +111,13 @@ for option in GPL GPLV3 NONFREE; do
     grep -qx "#define CONFIG_$option 0" ffmpeg-9.0.2/config.h
 done
 grep -qx '#define CONFIG_LGPLV3 1' ffmpeg-9.0.2/config.h
-printf 'FFmpeg 9.0.2 LGPL-3.0-or-later; json-c 0.19 MIT; %s\n' "$link_kind" \
+grep -qx '#define CONFIG_DNXHD_DECODER 1' ffmpeg-9.0.2/config_components.h
+grep -qx '#define CONFIG_CFHD_DECODER 1' ffmpeg-9.0.2/config_components.h
+grep -qx '#define CONFIG_MXF_DEMUXER 1' ffmpeg-9.0.2/config_components.h
+for option in DNXHD_PARSER DNXHD_ENCODER CFHD_ENCODER MOV_MUXER MXF_MUXER; do
+    grep -qx "#define CONFIG_$option 0" ffmpeg-9.0.2/config_components.h
+done
+printf 'FFmpeg 9.0.2 LGPL-3.0-or-later; json-c 0.19 MIT; MOV and MXF with DNx and CineForm decoders; %s\n' "$link_kind" \
     > "$prefix/share/media-patch/deps.txt"
 cp ffmpeg-9.0.2/COPYING.LGPLv3 "$prefix/share/media-patch/FFmpeg-COPYING.LGPLv3"
 cp ffmpeg-9.0.2/COPYING.GPLv3 "$prefix/share/media-patch/FFmpeg-COPYING.GPLv3"

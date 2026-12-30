@@ -8,7 +8,7 @@ namespace patch {
 struct AudioSelection {
     std::optional<uint64_t> start_sample;
     std::optional<uint64_t> start_picture;
-    bool start_at_bext{};
+    bool start_at_bext{},editor_routes{};
     uint64_t donor_start{},length{},fade{};
     std::string_view routes;
 };
@@ -36,9 +36,16 @@ struct FadeLevels {
     PcmLevels master,output;
 };
 
+// One track of the request, resolved again without the writer's edits.
+struct RequestedAudio {
+    unsigned master_track{};
+    std::vector<AudioRoute> routes;
+    uint64_t start{},end{},donor_start{},track_end{};
+};
+
 class AudioSplice {
 public:
-    AudioSplice(const Movie& master,const File& donor,const AudioSelection& selection);
+    AudioSplice(const Movie& master,const File& donor,const AudioSelection& selection,const Callbacks& callbacks);
 
     const Movie& master;
     const File& donor;
@@ -49,15 +56,24 @@ public:
 
     void write(const std::function<void(const Bytes&,size_t)>& emit,const Callbacks& callbacks);
     void verify(const File& output,const AudioSelection& requested,const Callbacks& callbacks) const;
+    std::vector<RequestedAudio> resolve_request(const AudioSelection& requested) const;
     std::vector<FadeLevels> measure_fades(const File* candidate,const Callbacks& callbacks);
     const PcmFormat& donor_format(unsigned track) const;
 
-private:
     struct Window { Span bytes; uint64_t first; size_t edit; };
+    const std::vector<Window>& write_windows() const { return windows; }
+    static void copy_unselected(const PcmFormat& pcm,uint32_t selected,uint64_t count,
+                                const uint8_t* original,uint8_t* output);
+    void compose_words(AudioEdit& edit,uint64_t sample_index,uint64_t count,
+                       const uint8_t* original,uint8_t* output,Bytes& donor_data) const;
+    void check_words(const AudioEdit& edit,uint64_t sample_index,uint64_t count,
+                     const uint8_t* original,uint8_t* candidate,Bytes& donor_data) const;
+
+private:
     std::vector<Window> windows;
 
     void read_donor(unsigned track,uint64_t first,uint64_t count,Bytes& buffer) const;
-    void mix_block(AudioEdit& edit,uint64_t sample_index,uint64_t count,
-                   uint8_t* block,Bytes& donor_data) const;
+    void compose_block(AudioEdit& edit,uint64_t sample_index,uint64_t count,
+                       const uint8_t* original,uint8_t* output,Bytes& donor_data) const;
 };
 }

@@ -3,63 +3,116 @@
 .SH NAME
 @MEDIA_PATCH_CLI_NAME@ \- replace pictures or PCM audio in a finished master
 .SH SYNOPSIS
-.B @MEDIA_PATCH_CLI_NAME@ inspect
-.I INPUT
+.nh
+.ad l
+.B @MEDIA_PATCH_CLI_NAME@
 .br
-.B @MEDIA_PATCH_CLI_NAME@ describe
-.I INPUT
+.B @MEDIA_PATCH_CLI_NAME@
+\-i MASTER \-patch FIX [\-at POSITION] [\-\-full\-decode] [\-\-accept\-levels] OUTPUT
 .br
-.B @MEDIA_PATCH_CLI_NAME@ check-donor
-.I MASTER DONOR
+.B @MEDIA_PATCH_CLI_NAME@
+\-i MASTER \-patch FIX \-\-in POSITION {\-\-out POSITION | \-\-duration COUNT} [\-\-source\-in POSITION] OUTPUT
 .br
-.B @MEDIA_PATCH_CLI_NAME@ timecode
-.I INPUT LABEL
-.RB [ \-\-slate\-offset
-.IR FRAMES ]
+.B @MEDIA_PATCH_CLI_NAME@
+\-i MASTER \-audio FIX [\-map\-a ROUTE] [\-at POSITION | \-at\-sample SAMPLE] [\-from\-sample SAMPLE] [\-samples COUNT] [\-\-fade SAMPLES] [\-\-full\-decode] OUTPUT
 .br
-.B @MEDIA_PATCH_CLI_NAME@ \-i
-.I MASTER
-.B \-patch
-.I DONOR
-.RB [ \-at
-.IR POSITION ]
-.RB [ \-\-full\-decode ]
-.I OUTPUT
+.B @MEDIA_PATCH_CLI_NAME@
+splice\-many [\-\-full\-decode] [\-\-accept\-levels] MASTER FIXES.json OUTPUT
 .br
-.B @MEDIA_PATCH_CLI_NAME@ audio \-i
-.I MASTER
-.B \-audio
-.I DONOR
-.RB [ \-map\-a
-.IR DEST=SOURCE ]
-.RB [ \-at
-.IR POSITION | \-at\-sample
-.IR SAMPLE ]
-.I OUTPUT
+.B @MEDIA_PATCH_CLI_NAME@
+describe INPUT [\-\-expect\-codec NAME] [\-\-expect\-rate RATE] [\-\-expect\-raster NAME]
 .br
-.B @MEDIA_PATCH_CLI_NAME@ plan
-.I MASTER DONOR FIRST END DONOR_FIRST
+.B @MEDIA_PATCH_CLI_NAME@
+inspect INPUT
 .br
-.B @MEDIA_PATCH_CLI_NAME@ apply
-.RB [ \-\-full\-decode ]
-.I PLAN OUTPUT
+.B @MEDIA_PATCH_CLI_NAME@
+check\-donor MASTER FIX
 .br
-.B @MEDIA_PATCH_CLI_NAME@ verify
-.RB [ \-\-full\-decode ]
-.I PLAN OUTPUT
+.B @MEDIA_PATCH_CLI_NAME@
+timecode INPUT LABEL [\-\-slate\-offset FRAMES]
 .br
-.B @MEDIA_PATCH_CLI_NAME@ batch
-.RB [ \-\-full\-decode ]
-.I LIST.json
+.B @MEDIA_PATCH_CLI_NAME@
+plan MASTER FIX FIRST END FIX_FIRST
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+plan MASTER FIX \-\-in POSITION {\-\-out POSITION | \-\-duration COUNT} [\-\-source\-in POSITION]
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+plan\-many MASTER FIXES.json
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+apply [\-\-full\-decode] [\-\-accept\-levels] PLAN OUTPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+verify [\-\-full\-decode] PLAN OUTPUT
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+batch [\-\-full\-decode] LIST.json
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+about
+.br
+.B @MEDIA_PATCH_CLI_NAME@
+help [COMMAND | shorthand]
+.ad
+.hy
+.SH COMMANDS
+.TP
+\fBsplice\fR, \fBpatch\fR, \fBoverwrite\fR, \fBdrop\-in\fR
+Replace pictures. The name can be left out before \-i.
+.TP
+\fBaudio\fR, \fBpunch\-in\fR
+Replace PCM sound. The name can be left out before \-i.
+.TP
+\fBsplice\-many\fR
+Make 2 to 32 fixes from a list and write one new MOV master.
+.TP
+\fBdescribe\fR, \fBdesc\fR
+Show a movie's format, timecode, camera details and tracks.
+.TP
+\fBinspect\fR
+Show the same summary. With \-\-json or \-\-verbose, add the checksum and technical details.
+.TP
+\fBcheck\-donor\fR, \fBcheck\fR
+Check that a fix matches the master.
+.TP
+\fBtimecode\fR, \fBtc\fR
+Find the frame for a timecode.
+.TP
+\fBplan\fR
+Print a picture plan to save and read before writing.
+.TP
+\fBplan\-many\fR
+Print one plan for 2 to 32 fixes to a MOV master.
+.TP
+\fBapply\fR
+Write and check a new movie from a saved plan.
+.TP
+\fBverify\fR
+Check an existing movie against its plan.
+.TP
+\fBbatch\fR
+Make one picture fix to each of several masters.
+.TP
+\fBabout\fR
+Show the version, license notice and links. \-\-version leaves out the links.
+.TP
+\fBhelp\fR
+Show help, help for one command, or editor shorthand. \-\-help and \-h do the same.
 .SH DESCRIPTION
-Hot/Splice writes a new QuickTime movie and verifies it before publication.
+Hot/Splice writes a new movie in the master's format and checks it before giving it its final name.
+It never replaces a file. Put ./ in front of a file name that starts with a dash.
 Run it without arguments in a terminal to choose the master and fix, preview the change, and confirm the new output.
-Use a compatible ProRes donor and a fresh output name.
+Use a compatible donor and a fresh output name.
+Masters are QuickTime MOV files with ProRes, DNxHD, DNxHR or CineForm picture,
+or MXF files with ProRes, DNxHD or DNxHR picture.
+CineForm and MXF support is in beta.
+An MXF master takes one fix at a time. CineForm masters accept picture fixes only.
 Frame positions start at zero.
 If the donor and master have the same picture count, direct picture replacement defaults to frame zero.
 For absolute timecode, use a label covered by the master's linked picture clock.
 Use colons for non-drop timecode and a semicolon before the frame digits for drop-frame timecode.
-Use three frame digits at 100 fps or higher.
+At 100 fps or higher, use exactly nine keypad digits (HHMMSSFFF) or a full timecode label.
 A positive slate offset moves a resolved timecode later by that many pictures.
 .PP
 Plan ranges include the first frame and end immediately before the end frame.
@@ -88,6 +141,57 @@ Run a command with
 to see a copyable example.
 .SH OPTIONS
 .TP
+.B \-i FILE
+The master.
+.TP
+.B \-patch FILE
+The picture fix.
+.TP
+.B \-audio FILE
+The sound fix, a PCM WAV or MOV.
+.TP
+.B \-at POSITION, \-\-at POSITION
+Where the fix starts, as a frame or timecode. For sound, bext uses the time in a Broadcast WAVE.
+.TP
+.B \-\-in, \-\-mark\-in, \-\-record\-in POSITION
+First master frame to replace.
+.TP
+.B \-\-out, \-\-mark\-out, \-\-record\-out POSITION
+Last master frame to replace.
+.TP
+.B \-\-duration, \-\-dur COUNT
+Number of frames to replace, in place of \-\-out.
+.TP
+.B \-\-source\-in, \-\-donor\-in POSITION
+First frame of the fix to use.
+.TP
+.B \-\-track V1
+Name the picture track. There is only one.
+.TP
+.B \-at\-sample SAMPLE
+First master sample to replace, counting from zero.
+.TP
+.B \-from\-sample SAMPLE
+First sample of the fix to use, counting from zero.
+.TP
+.B \-samples COUNT
+Number of samples to replace.
+.TP
+.B \-map\-a ROUTE, \-\-map ROUTE
+Which channels go where, with the master on the left, such as 1.1=1.1.
+.TP
+.B \-\-fade SAMPLES
+Blend both edges of an integer PCM fix. \-xfade\-samples is the older name.
+.TP
+.B \-\-slate\-offset FRAMES
+Move a resolved timecode later, or earlier with a minus sign.
+.TP
+.B \-\-expect\-codec, \-\-expect\-rate, \-\-expect\-raster VALUE
+With describe, refuse a movie that differs from the delivery notes.
+.TP
+.B \-\-accept\-levels
+Keep a picture fix whose levels look wrong. Works with splice, splice\-many and apply.
+.TP
 .B \-\-full\-decode
 Decode every picture during verification. By default, decode the patch and adjacent pictures.
 .TP
@@ -101,7 +205,7 @@ Include percentages and time estimates during writes and verification.
 Show technical details in plain output.
 .TP
 .B \-\-dry\-run
-Preview picture or audio changes with splice, audio, apply, or batch without writing any files.
+Preview picture or audio changes with splice, splice-many, audio, apply, or batch without writing any files.
 .SH EXAMPLES
 .nf
 @MEDIA_PATCH_CLI_NAME@ describe master.mov
@@ -112,6 +216,38 @@ Preview picture or audio changes with splice, audio, apply, or batch without wri
 @MEDIA_PATCH_CLI_NAME@ plan master.mov fix.mov 72 96 0 > patch.json
 @MEDIA_PATCH_CLI_NAME@ verify \-\-full\-decode patch.json corrected.mov
 .fi
+.SH SEVERAL FIXES TO ONE MASTER
+Use a JSON array of 2 to 32 edits. Each picture object has
+.BR kind " (picture), " donor ", " first ", " end ", and " donor_first .
+Picture indices are zero-based. End is exclusive and positions may use the source clock.
+Each PCM object has
+.BR kind " (audio), " donor ", " at_sample " (or picture position " at "), "
+.BR donor_first ", " samples ", and " map .
+Audio indices count sample frames and the map uses the same syntax as
+.BR \-map-a .
+Use
+.B plan-many
+to save a plan for
+.B apply
+and
+.BR verify .
+Use
+.B splice-many --dry-run
+to preview every repair. Without preview, splice-many writes one movie and
+publishes it after verifying the whole fix set against the master and donors.
+.SH NOTICE
+Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery.
+Verification shows what was copied. It can't show that the fix is right or that the file meets a delivery spec.
+No license to third-party patents is granted or implied.
+Run
+.B @MEDIA_PATCH_CLI_NAME@ about
+for a link to the full notice.
+.SH LEVELS
+Before writing, a sample of the pictures in the fix is compared with the pictures it replaces.
+If the levels look wrong, such as full data levels in a video-level master, nothing is written.
+In a terminal the command asks if you want to keep them.
+.B \-\-accept\-levels
+answers yes in advance. Batches can't accept a levels change.
 .SH EXIT STATUS
 Plain mode returns 0 on success, 2 for a usage error, 130 on Ctrl+C, and 1 for other failures.
 JSON mode returns the status in its result envelope.

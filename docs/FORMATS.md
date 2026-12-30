@@ -1,6 +1,6 @@
 # Formats
 
-Start with a finished QuickTime MOV master. MXF masters have [their own page](MXF.md). The picture can be ProRes, [DNxHD or DNxHR](#dnxhd-and-dnxhr-mov) or [CineForm](#cineform-mov-beta) (beta). The MOV must contain its own media and use a single picture track. Check your master and fix together with [`check-donor`](CLI.md#inspect-and-check-a-donor). The .mov extension alone can't tell you whether the two files will work.
+Start with a finished QuickTime MOV master. MXF masters have [their own page](MXF.md). The picture can be ProRes, [DNxHD or DNxHR](#dnxhd-and-dnxhr-mov) or [CineForm](#cineform-mov-beta) (beta). The MOV must contain its own media and use a single picture track. The .mov on the end doesn't tell you what's inside, so check your master and fix together with [`check-donor`](CLI.md#inspect-and-check-a-donor).
 
 | Part | Current coverage |
 | --- | --- |
@@ -165,6 +165,8 @@ destination has enough free space for a complete new movie.
 Codec names belong to their owners. PixelTools is not affiliated with them. Hot/Splice includes no license to anyone else's patents, and you may need one. Read the [notice](../NOTICE).
 
 ## HDR10
+
+For the steps, see [fix an HDR10 master](HDR10.md).
 
 Picture repair works on HDR10 ProRes and DNxHR MOVs with Rec.2020 primaries, PQ,
 mastering display values and MaxCLL/MaxFALL. The new file keeps every HDR value

@@ -1,23 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "engine.hpp"
-#include "internal.hpp"
+#include "proof.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <optional>
 
 namespace patch {
-namespace {
-
-struct BoxExtent {
-    std::string type;
-    uint64_t offset;
-    uint64_t size;
-    uint64_t header;
-    uint64_t body() const { return offset+header; }
-    uint64_t end() const { return offset+size; }
-};
-
 uint64_t big_endian(const uint8_t* bytes,size_t count) {
     uint64_t value=0;
     for (size_t i=0;i<count;++i) value=(value<<8)|bytes[i];
@@ -25,7 +13,7 @@ uint64_t big_endian(const uint8_t* bytes,size_t count) {
 }
 
 // Read file extents directly. This verifier shares neither the writer's atom tree nor its serializer.
-BoxExtent next(const File& file,uint64_t offset,uint64_t limit,bool top_level=false) {
+BoxExtent next_box(const File& file,uint64_t offset,uint64_t limit,bool top_level) {
     std::array<uint8_t,8> bytes;
     require(offset<=limit && limit-offset>=bytes.size(),"Incomplete QuickTime metadata box.");
     file.read(offset,bytes.data(),bytes.size());
@@ -44,11 +32,11 @@ BoxExtent next(const File& file,uint64_t offset,uint64_t limit,bool top_level=fa
     return result;
 }
 
-std::optional<BoxExtent> find(const File& file,uint64_t begin,uint64_t end,
-                              std::string_view type,const Callbacks& callbacks,bool top_level=false) {
+std::optional<BoxExtent> find_box(const File& file,uint64_t begin,uint64_t end,
+                              std::string_view type,const Callbacks& callbacks,bool top_level) {
     for (auto offset=begin;offset<end;) {
         callbacks.check();
-        auto box=next(file,offset,end,top_level);
+        auto box=next_box(file,offset,end,top_level);
         if (box.type==type) return box;
         offset=box.end();
     }
@@ -70,10 +58,11 @@ void same_bytes(const File& master,uint64_t source,const File& output,uint64_t c
     }
 }
 
+namespace {
 bool is_picture(const File& input,const BoxExtent& track,const Callbacks& callbacks) {
-    const auto media=find(input,track.body(),track.end(),"mdia",callbacks);
+    const auto media=find_box(input,track.body(),track.end(),"mdia",callbacks);
     require(media.has_value(),"QuickTime track has no media box.");
-    const auto handler=find(input,media->body(),media->end(),"hdlr",callbacks);
+    const auto handler=find_box(input,media->body(),media->end(),"hdlr",callbacks);
     require(handler && handler->end()-handler->body()>=12,"Incomplete QuickTime track handler.");
     std::array<uint8_t,4> tag;
     input.read(handler->body()+8,tag.data(),tag.size());
@@ -94,8 +83,8 @@ void compare(const File& master,const BoxExtent& a,const File& output,const BoxE
     auto pos=a.body(), candidate=b.body();
     require(a.header==b.header,"Output QuickTime metadata box header encoding differs.");
     while (pos<a.end() && candidate<b.end()) {
-        const auto left=next(master,pos,a.end());
-        const auto right=next(output,candidate,b.end());
+        const auto left=next_box(master,pos,a.end());
+        const auto right=next_box(output,candidate,b.end());
         const bool offsets=a.type=="stbl" && chunk_offsets(left.type) && chunk_offsets(right.type);
         require(offsets || left.type==right.type,"Output QuickTime metadata box order or type differs.");
         const auto detail="Output QuickTime metadata differs in "+left.type+".";
@@ -125,8 +114,8 @@ void compare(const File& master,const BoxExtent& a,const File& output,const BoxE
 
 void verify_mov_identity(const File& master,const File& output,const Callbacks& callbacks) {
     for (const auto type:{"ftyp","moov","meta"}) {
-        const auto original=find(master,0,master.size(),type,callbacks,true);
-        const auto candidate=find(output,0,output.size(),type,callbacks,true);
+        const auto original=find_box(master,0,master.size(),type,callbacks,true);
+        const auto candidate=find_box(output,0,output.size(),type,callbacks,true);
         require(original.has_value()==candidate.has_value(),"Output QuickTime top-level metadata differs.");
         if (!original) continue;
         if (original->type=="moov") {

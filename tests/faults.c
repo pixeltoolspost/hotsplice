@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 static int candidate(int fd) {
@@ -54,31 +56,84 @@ static int fault_fsync(int fd) {
     return fsync(fd);
 }
 
+// Give the master and every other file a chosen "name=value" attribute in place
+// of com.apple.provenance, which macOS adds itself and no test can set or remove.
+static const char* test_attribute(int fd) {
+    const char* master = getenv("PATCH_TEST_ATTRIBUTE_MASTER");
+    struct stat expected, actual;
+    if (!master) return NULL;
+    if (stat(master, &expected) < 0 || fstat(fd, &actual) < 0) abort();
+    const char* attribute = getenv(expected.st_dev == actual.st_dev && expected.st_ino == actual.st_ino
+                                   ? "PATCH_TEST_MASTER_ATTRIBUTE" : "PATCH_TEST_OUTPUT_ATTRIBUTE");
+    return attribute ? attribute : "";
+}
+
+static ssize_t fault_flistxattr(int fd, char* names, size_t size, int options) {
+    const char* attribute = test_attribute(fd);
+    if (!attribute) return flistxattr(fd, names, size, options);
+    char original[65536], result[65536 + 256];
+    ssize_t count = flistxattr(fd, original, sizeof original, options);
+    if (count < 0) return count;
+    size_t used = 0, name = strcspn(attribute, "=");
+    if (name >= 256) abort();
+    for (const char* item = original; item < original + count; item += strlen(item) + 1) {
+        if (strcmp(item, "com.apple.provenance") == 0) continue;
+        memcpy(result + used, item, strlen(item) + 1);
+        used += strlen(item) + 1;
+    }
+    if (name) {
+        memcpy(result + used, attribute, name);
+        result[used + name] = 0;
+        used += name + 1;
+    }
+    if (!names) return (ssize_t)used;
+    if (size < used) { errno = ERANGE; return -1; }
+    memcpy(names, result, used);
+    return (ssize_t)used;
+}
+
+static ssize_t fault_fgetxattr(int fd, const char* name, void* value, size_t size, uint32_t position, int options) {
+    const char* attribute = test_attribute(fd);
+    size_t length = strlen(name);
+    if (!attribute || strncmp(attribute, name, length) != 0 || attribute[length] != '=')
+        return fgetxattr(fd, name, value, size, position, options);
+    const char* chosen = attribute + length + 1;
+    if (!value) return (ssize_t)strlen(chosen);
+    if (size < strlen(chosen)) { errno = ERANGE; return -1; }
+    memcpy(value, chosen, strlen(chosen));
+    return (ssize_t)strlen(chosen);
+}
+
 #define INTERPOSE(replacement, original) \
     __attribute__((used)) static const struct { const void *new, *old; } \
     pair_##original __attribute__((section("__DATA,__interpose"))) = { \
         (const void*)(uintptr_t)&replacement, (const void*)(uintptr_t)&original }
 INTERPOSE(fault_write, write);
 INTERPOSE(fault_fsync, fsync);
+INTERPOSE(fault_flistxattr, flistxattr);
+INTERPOSE(fault_fgetxattr, fgetxattr);
 
 #include <libavcodec/avcodec.h>
 #include <dirent.h>
 #include <stdio.h>
-#include <sys/stat.h>
 
-static void require_finished_copy(void) {
+// The levels check decodes both inputs before a new file exists. Verification must wait for a finished copy.
+static int finished_copy(void) {
     const char* root = getenv("PATCH_TEST_WORK");
     const char* length = getenv("PATCH_TEST_OUTPUT_BYTES");
     if (!root || !length) abort();
     DIR* dir = opendir(root);
     if (!dir) abort();
-    int complete = 0;
+    int complete = 0, candidates = 0;
     struct dirent* item;
     while ((item = readdir(dir))) {
         if (strncmp(item->d_name, ".media-patch-", 13) != 0) continue;
         struct stat info;
         if (fstatat(dirfd(dir), item->d_name, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
-            S_ISREG(info.st_mode) && info.st_size == (off_t)strtoll(length, NULL, 10)) ++complete;
+            S_ISREG(info.st_mode)) {
+            ++candidates;
+            complete += info.st_size == (off_t)strtoll(length, NULL, 10);
+        }
         if (strncmp(item->d_name, ".media-patch-stage-", 19) != 0) continue;
         int fd = openat(dirfd(dir), item->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (fd < 0) abort();
@@ -88,18 +143,24 @@ static void require_finished_copy(void) {
         while ((candidate_entry = readdir(staging))) {
             if (strncmp(candidate_entry->d_name, ".media-patch-", 13) == 0 &&
                 fstatat(fd, candidate_entry->d_name, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
-                S_ISREG(info.st_mode) && info.st_size == (off_t)strtoll(length, NULL, 10)) ++complete;
+                S_ISREG(info.st_mode)) {
+                ++candidates;
+                complete += info.st_size == (off_t)strtoll(length, NULL, 10);
+            }
         }
         closedir(staging);
     }
     closedir(dir);
-    if (complete != 1) abort();
+    if (candidates && complete != 1) abort();
+    return complete;
 }
+
+static volatile int verifying;
 
 static int fault_open_codec(AVCodecContext* ctx, const AVCodec* codec, AVDictionary** options) {
     const char* fault = getenv("PATCH_TEST_FAULT");
     if (fault && strcmp(fault, "native-plane") == 0) {
-        require_finished_copy();
+        verifying = finished_copy();
         if (!av_codec_is_decoder(codec)) abort();
     }
     return avcodec_open2(ctx, codec, options);
@@ -114,7 +175,7 @@ static int fault_send_frame(AVCodecContext* ctx, const AVFrame* frame) {
 static int fault_receive_frame(AVCodecContext* ctx, AVFrame* frame) {
     int result = avcodec_receive_frame(ctx, frame);
     const char* fault = getenv("PATCH_TEST_FAULT");
-    if (result >= 0 && fault && strcmp(fault, "native-plane") == 0) {
+    if (result >= 0 && verifying && fault && strcmp(fault, "native-plane") == 0) {
         const char* pts = getenv("PATCH_TEST_NATIVE_PTS");
         if (!pts) abort();
         // Within a worker, each comparison decodes the reference first and

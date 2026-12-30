@@ -2,23 +2,23 @@
 
 Your AI tool can look at a master, check a fix and prepare the edit. It can't write the new movie until you review the plan and type a confirmation in your own terminal.
 
-Hot/Splice includes a small MCP server, which is how AI tools connect to other programs. It runs on your computer, uses the same `hotsplice` command you'd type yourself, and needs no account or network service.
+Hot/Splice™ includes a small MCP server, which is how AI tools connect to other programs. It runs on your computer, uses the same `hotsplice` command you'd type yourself, and needs no account or network service.
 
 **Use a sandboxed agent or an MCP-only client.** The typed confirmation doesn't prove that a person typed it. An agent with free use of your terminal and files could run Hot/Splice directly. Read [keep the agent inside the approval step](#keep-the-agent-inside-the-approval-step) before you give one shell access.
 
 ## New to Claude? Start here
 
-**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0, which is releasing today.
+**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup --clients desktop`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0 or later.
 
 A terminal is a window where you type commands. You only need it twice: once to connect Claude, and once to approve each fix.
 
 1. **Get Claude.** Install the [Claude desktop app](https://claude.com/download) on a Mac or Windows computer and sign in.
-2. **Get Hot/Splice.** Follow [Install Hot/Splice](INSTALL.md). On a Mac, also click **Enable Terminal Commands** in the app. You also need Python 3.11 or later from [python.org](https://www.python.org/downloads/).
-3. **Make a folder** with a copy of your master and your exported fix.
-4. **Open a terminal in that folder.** On a Mac, open Terminal, type `cd ` with a space after it, drag the folder into the window and press Return. On Windows, right-click inside the folder and choose **Open in Terminal**.
-5. **Connect Claude.** Type `hotsplice-agent setup --clients desktop`, press Return, and type the confirmation it shows.
-6. **Restart Claude** and ask in plain words, for example: "Use Hot/Splice to check fix.mov against master.mov. If they match, replace frames 72 to 95 and save it as corrected.mov."
-7. **Approve it.** Claude gives you a command. Paste it into the terminal, check the files and frames, and type the confirmation shown.
+2. **Get Hot/Splice.** Follow [Install Hot/Splice](INSTALL.md). On a Mac, also click **Enable Terminal Commands** in the app. You also need Python 3.11 or later from [python.org](https://www.python.org/downloads/). Open a new terminal window after you install them.
+3. **Make a new folder** with only a copy of your master and your exported fix. Don't use your home folder. To try it without your own footage, use the [practice files](FIRST-FIX.md#1-get-the-practice-files). Ask Claude to replace frames 96 to 119 of master.mov with title.mov.
+4. **Open a terminal in that folder.** On a Mac, open Terminal, type `cd ` with a space after it, drag the folder into the window and press Return. On Windows, open the folder in File Explorer, click the address bar, type `powershell` and press Enter.
+5. **Connect Claude.** Type `hotsplice-agent setup --clients desktop` and press Return. It shows the settings it will add to Claude. Type the confirmation on the last line, such as `INSTALL 21AFA7`, and press Return.
+6. **Quit Claude completely and open it again.** On a Mac, press Command-Q. On Windows, right-click Claude's icon near the clock and choose **Quit**. Closing the window isn't enough. Then ask in plain words, for example: "Use Hot/Splice to check fix.mov against master.mov. If they match, replace frames 72 to 95 and save it as corrected.mov."
+7. **Approve it.** Claude gives you a long command. Paste all of it into the terminal and press Return. Check the files and frames, then type the confirmation on the last line. Go back to Claude and say "Approved. Apply it."
 8. **Watch both joins** in corrected.mov before you deliver it. Your original is not changed.
 
 If something doesn't work, run `hotsplice-agent doctor` in the folder and tell Claude what it says.
@@ -84,7 +84,19 @@ A list of fixes works on MOV masters, with up to 32. MXF takes one fix at a time
    | Claude Desktop | Open the tools menu in a new chat and look for `hotsplice`. |
    | Any of them | Run `hotsplice-agent doctor` in the folder. |
 
-Setup covers one folder. Run it again for each new media folder. Claude Desktop keeps one Hot/Splice entry, so uninstall from the old folder before you set up another.
+Setup covers one folder. Run it again for each new media folder. Claude Desktop uses one folder at a time, so run `hotsplice-agent uninstall` in the old folder before you set up another.
+
+### Claude Desktop extension
+
+The extension connects Claude Desktop without the setup command. You still approve each fix in a terminal. Use the extension or the setup command, not both. If you already ran setup for Claude Desktop, run `hotsplice-agent uninstall` in that folder first.
+
+1. Install [Hot/Splice](INSTALL.md) and [Python 3.11 or later](https://www.python.org/downloads/). On a Mac, drag Hot/Splice to **Applications**.
+2. Make a new folder with only your master and your fix.
+3. Download [`hotsplice.mcpb`](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice.mcpb) from the release page and double-click it. If Claude doesn't open it, go to **Settings > Extensions > Advanced settings > Install Extension** in Claude and choose the file.
+4. For **Media folder**, choose the folder you made. On Windows, also choose `hotsplice.exe` in your Hot/Splice folder. On a Mac, leave that setting empty.
+5. Turn the extension on, start a new chat and ask for your fix.
+
+To use another folder, change **Media folder** in the extension's settings.
 
 ## First approved fix
 
@@ -92,7 +104,23 @@ Setup covers one folder. Run it again for each new media folder. Claude Desktop 
 
    > Use Hot/Splice to describe master.mov and check fix.mov. If they match, plan to replace frames 72 to 95 of the master with the first 24 frames of the fix. Save it as corrected.mov and show me the approval command.
 
-2. **Approve it yourself.** Open a separate terminal and paste the command the AI tool gives you. Check the files, frames, timecode and output name. If they're right, type the confirmation exactly as shown, such as `APPROVE 19DACC`. Anything else leaves the plan unapproved.
+2. **Approve it yourself.** Open a separate terminal and paste the command the AI tool gives you. On Windows, PowerShell and Command Prompt both work. Check the files, frames, timecode and output name. If they're right, type the confirmation exactly as shown, such as `APPROVE 19DACC`. Anything else leaves the plan unapproved.
+
+   These are the lines to read. This is the practice master, with its title fix:
+
+   ```text
+   Master     'master.mov'
+   Donor      'title.mov'
+   Picture    Master frames 96 to 119, donor frames 0 to 23
+   Timecode   01:00:04:00 to 01:00:04:23 (inclusive)
+   Audio      Keep all master channels
+   Output     'corrected.mov'
+   ```
+
+   After you type the confirmation, it says `Approved for one apply.`
+
+   ![A terminal showing the pasted approval command, the files, frames, timecode and output name to check, the typed confirmation, and Approved for one apply.](art/claude-approve-fix.png)
+
 3. **Ask for the new movie.** Say "Apply the approved plan and verify corrected.mov." Hot/Splice writes a new file, checks it, and only then gives it its final name.
 4. **Watch both joins.** Then check the new file in your own editing and QC tools before delivery.
 
@@ -116,7 +144,7 @@ Other things to ask:
 
 ## Several fixes at once
 
-For 2 to 32 fixes to one MOV master, save a [fix list](CLI.md#several-fixes-to-one-master) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. An MXF master takes one picture fix at a time, and a CineForm master takes picture fixes only.
+For 2 to 32 fixes to one MOV master, save a [fix list](FIX-LISTS.md) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. An MXF master takes one picture fix at a time, and a CineForm master takes picture fixes only.
 
 The AI tools don't plan a single sound fix. Use [`hotsplice -audio`](CLI.md#replace-pcm-audio) for that, or include it in a list with another fix.
 
@@ -193,7 +221,7 @@ On Windows, use the Python Launcher and double backslashes. `where.exe py` shows
 
 ## Update
 
-Install the new version of [Hot/Splice](INSTALL.md) in the same place, then run the same `hotsplice-agent setup` command in each media folder and restart the AI tool. Setup replaces its old entries. Make a new plan for any fix you hadn't applied, because plans only work with the copy of Hot/Splice that made them.
+Install the new version of [Hot/Splice](INSTALL.md) in the same place, then run the same `hotsplice-agent setup` command in each media folder and restart the AI tool. Setup replaces its own entries and keeps the other tools you connected. Make a new plan for any fix you hadn't applied, because plans only work with the copy of Hot/Splice that made them.
 
 If you used the AI tools on Windows with 0.9.0, [do this first](../SECURITY.md#fixed-in-0100).
 
@@ -219,7 +247,13 @@ Start with `hotsplice-agent doctor` in the media folder. It checks the command, 
 
 | What you see | What to do |
 | --- | --- |
-| **Install Python 3.11 or newer outside the media workspace** | Install or update Python, then open a new terminal. If Python is inside the media folder, move it. |
+| **Install Python 3.11 or later from python.org** | Install or update Python, then open a new terminal. If Python is inside the media folder, move it. |
+| **Use a folder that holds only your media** | You're in your home folder. Put the master and fix in a folder of their own and open the terminal there. |
+| **Claude Desktop is already connected to Hot/Splice** | Run `hotsplice-agent uninstall` in the folder it names, then run setup again. |
+| **The media folder can't be opened** | Connect the drive and ask again. If you moved the folder, run setup in its new place. |
+| **Choose your media folder in the Hot/Splice extension settings** | In Claude, open the extension's settings and choose a folder for **Media folder**. |
+| **Approve this plan in a separate local terminal before applying it** | Claude tried to write the movie before you approved it. Paste the approval command into your own terminal, type the confirmation, then ask again. |
+| **Hot/Splice wasn't found** | On a Mac, drag it to Applications. On Windows, choose `hotsplice.exe` in the extension settings. |
 | `hotsplice-agent` isn't found | Repeat the PATH step for your system in the [install guide](INSTALL.md). |
 | The AI tool doesn't list Hot/Splice | Open it in the folder where you ran setup, trust the folder, and restart it. For a hand-made entry, use full paths. |
 | **Run this command in a local terminal** or **Open a separate local terminal** | Setup and approval need an answer typed by you. Run the command in your own terminal window. |
@@ -308,7 +342,7 @@ Setup writes only these files. It keeps a private copy of a JSON file it changes
 | Windsurf | Add the server by hand | `.windsurf/rules/hotsplice.md` |
 | Devin | `.devin/mcp_config.json` | `.devin/rules/hotsplice.md` |
 
-The [formats folder](../agent/formats/) has the same instructions for other clients, including `AGENTS.md`, `llms.txt`, a Claude Code plugin marketplace and a Gemini extension. Open a `.mcpb` file made with `bundle` in Claude Desktop, then choose Python, the media folder and the `hotsplice` command. Extract a Gemini bundle and run `gemini extensions link` on its `hotsplice` folder.
+The [formats folder](../agent/formats/) has the same instructions for other clients, including `AGENTS.md`, `llms.txt`, a Claude Code plugin marketplace and a Gemini extension. `bundle desktop` makes the [Claude Desktop extension](#claude-desktop-extension). Extract a Gemini bundle and run `gemini extensions link` on its `hotsplice` folder.
 
 Maintainers can rebuild that folder with `python3 agent/generate_formats.py` and check it with `python3 agent/generate_formats.py --check`.
 

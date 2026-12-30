@@ -20,13 +20,18 @@ const char* required(const char* value) {
     return value;
 }
 
-patch::Position position(std::string_view text) {
+}
+patch::Position patch::parse_position(std::string_view text,bool editor) {
+    if (editor && (text.starts_with("tc:") || text.starts_with("df:") || text.starts_with("ndf:") ||
+        text.starts_with("35mm4p:") || text=="head" || text=="tail" ||
+        text.ends_with('f') || text.ends_with('s') || text.find_first_of("+-")!=text.npos))
+        return {0,std::nullopt,text};
     if (text.find_first_of(":;")==std::string_view::npos) {
         uint64_t frame{};
         auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),frame);
         if (error!=std::errc{} || end!=text.data()+text.size())
             invalid("frame indices must be unsigned decimal integers");
-        return {frame,std::nullopt};
+        return {frame,std::nullopt,{}};
     }
     const char* message="Enter timecode as HH:MM:SS:FF or HH:MM:SS;FF. Use three frame digits at 100 fps or higher.";
     if ((text.size()!=11 && text.size()!=12) || text[2]!=':' || text[5]!=':' ||
@@ -41,9 +46,10 @@ patch::Position position(std::string_view text) {
     };
     auto h=part(0,2),m=part(3,2),s=part(6,2),f=part(9,text.size()-9);
     if (h>=24 || m>=60 || s>=60) invalid(message);
-    return {0,patch::TimecodePosition{h,m,s,f,text[8]==';'}};
+    return {0,patch::TimecodePosition{h,m,s,f,text[8]==';'},{}};
 }
 
+namespace {
 struct Outcome {
     patch::Report report;
     int status=HOTSPLICE_OK;
@@ -74,13 +80,15 @@ patch::Report dispatch(const hotsplice_request_v1& request,const patch::Callback
     uint32_t allowed=0;
     if (request.operation==HOTSPLICE_VERIFY) allowed=HOTSPLICE_FULL_DECODE;
     if (request.operation==HOTSPLICE_APPLY || request.operation==HOTSPLICE_SPLICE)
-        allowed=HOTSPLICE_FULL_DECODE;
+        allowed=HOTSPLICE_FULL_DECODE|HOTSPLICE_ACCEPT_LEVELS;
     if (request.operation==HOTSPLICE_APPLY) allowed|=HOTSPLICE_PLAN_TEXT;
     if (request.operation==HOTSPLICE_RESOLVE_TIMECODE) allowed=HOTSPLICE_NEGATIVE_SLATE_OFFSET;
     if (request.operation==HOTSPLICE_SPLICE_AUDIO)
         allowed=HOTSPLICE_FULL_DECODE|HOTSPLICE_DETAILED_PROGRESS|HOTSPLICE_AUDIO_SAMPLE_START|HOTSPLICE_AUDIO_FADE;
     if (request.operation==HOTSPLICE_APPLY || request.operation==HOTSPLICE_SPLICE ||
         request.operation==HOTSPLICE_SPLICE_AUDIO) allowed|=HOTSPLICE_DRY_RUN;
+    if (request.operation==HOTSPLICE_PLAN_MANY) allowed|=HOTSPLICE_PLAN_TEXT;
+    if (request.operation==HOTSPLICE_SPLICE_MANY) allowed|=HOTSPLICE_ACCEPT_LEVELS|HOTSPLICE_FULL_DECODE|HOTSPLICE_DRY_RUN|HOTSPLICE_PLAN_TEXT;
     allowed|=HOTSPLICE_DETAILED_PROGRESS;
     if (request.flags & ~allowed) invalid("unsupported operation flags");
     auto verification=(request.flags & HOTSPLICE_FULL_DECODE)?patch::Verification::FullDecode:
@@ -92,26 +100,31 @@ patch::Report dispatch(const hotsplice_request_v1& request,const patch::Callback
     case HOTSPLICE_CHECK_DONOR:
         return patch::check_donor(required(request.master),required(request.patch),callbacks);
     case HOTSPLICE_RESOLVE_TIMECODE: {
-        auto label=position(required(request.position));
-        if (!label.timecode) invalid("Enter a timecode label, such as 01:00:03:00.");
+        auto label=patch::parse_position(required(request.position),callbacks.editor);
+        if (!label.timecode && label.editor.empty()) invalid("Enter a timecode label, such as 01:00:03:00.");
         if (request.first>UINT32_MAX) invalid("Enter a slate offset within the MOV picture range.");
         auto offset=int64_t(request.first);
         if (request.flags & HOTSPLICE_NEGATIVE_SLATE_OFFSET) offset=-offset;
-        return patch::resolve_timecode(required(request.input),*label.timecode,offset,callbacks);
+        return patch::resolve_timecode(required(request.input),label,offset,callbacks);
     }
     case HOTSPLICE_PLAN: {
         callbacks.phase(HOTSPLICE_PREPARING);
-        auto json=patch::plan(required(request.master),required(request.patch),request.first,
-                             request.end,request.patch_first,callbacks);
+        auto report=patch::plan(required(request.master),required(request.patch),request.first,
+                                request.end,request.patch_first,callbacks);
         callbacks.phase(HOTSPLICE_COMPLETE);
-        return {std::move(json),{}};
+        return report;
     }
+    case HOTSPLICE_PLAN_MANY:
+    case HOTSPLICE_SPLICE_MANY:
+        return patch::plan_many(required(request.master),required(request.input),request.flags&HOTSPLICE_PLAN_TEXT,
+                                request.operation==HOTSPLICE_SPLICE_MANY ? required(request.output) : nullptr,
+                                verification,callbacks);
     case HOTSPLICE_APPLY:
         return patch::apply(required(request.input),required(request.output),verification,callbacks,
                             (request.flags&HOTSPLICE_PLAN_TEXT)!=0);
     case HOTSPLICE_SPLICE:
         return patch::splice(required(request.master),required(request.patch),
-                             request.position ? std::optional(position(required(request.position))) : std::nullopt,
+                             request.position ? std::optional(patch::parse_position(required(request.position),callbacks.editor)) : std::nullopt,
                              required(request.output),
                              verification,callbacks);
     case HOTSPLICE_SPLICE_AUDIO: {
@@ -123,7 +136,7 @@ patch::Report dispatch(const hotsplice_request_v1& request,const patch::Callback
         if ((request.flags&HOTSPLICE_AUDIO_FADE) && request.audio_fade_samples<2)
             invalid("Choose a fade of at least two samples.");
         std::optional<patch::Position> at;
-        if (request.position && std::string_view(request.position)!="bext") at=position(request.position);
+        if (request.position && std::string_view(request.position)!="bext") at=patch::parse_position(request.position,callbacks.editor);
         return patch::splice_audio(request,at,verification,callbacks);
     }
     case HOTSPLICE_VERIFY:
@@ -135,16 +148,18 @@ patch::Report dispatch(const hotsplice_request_v1& request,const patch::Callback
 
 Json parse_list(const char* path) {
     patch::File file(required(path));
-    if (!file.size() || file.size()>1024*1024) invalid("batch list must be between 1 byte and 1 MiB");
-    auto bytes=file.read(0,file.size());
-    bytes.push_back(0);
+    constexpr size_t limit=1024*1024;
+    if (!file.size() || file.size()>2*limit+2) invalid("batch list must be between 1 byte and 1 MiB");
+    const auto raw=file.read(0,file.size());
     file.unchanged();
+    auto bytes=patch::platform::decode_text({raw.begin(),raw.end()});
+    if (bytes.empty() || bytes.size()>limit) invalid("batch list must be between 1 byte and 1 MiB");
+    bytes.push_back(0);
     auto parser=std::unique_ptr<json_tokener,decltype(&json_tokener_free)>(
         json_tokener_new_ex(8),json_tokener_free);
     if (!parser) throw std::bad_alloc();
     json_tokener_set_flags(parser.get(),JSON_TOKENER_STRICT|JSON_TOKENER_VALIDATE_UTF8);
-    Json parsed(json_tokener_parse_ex(parser.get(),reinterpret_cast<const char*>(bytes.data()),
-                                     int(bytes.size())),json_object_put);
+    Json parsed(json_tokener_parse_ex(parser.get(),bytes.data(),int(bytes.size())),json_object_put);
     if (!parsed || json_tokener_get_error(parser.get())!=json_tokener_success ||
         !json_object_is_type(parsed.get(),json_type_array) || !json_object_array_length(parsed.get()) ||
         json_tokener_get_parse_end(parser.get())!=bytes.size()-1)
@@ -178,7 +193,7 @@ Outcome batch(const hotsplice_request_v1& request) {
         job.patch=batch_string(entry,"patch");
         job.position=batch_string(entry,"at");
         job.output=batch_string(entry,"output");
-        position(job.position);
+        patch::parse_position(job.position,false);
         jobs.push_back(job);
     }
     Outcome outcome;
@@ -230,7 +245,7 @@ extern "C" void hotsplice_result_dispose(hotsplice_result_v1* result) {
 }
 
 static int execute(const hotsplice_request_v1* incoming,hotsplice_result_v1* result,
-                   patch::PreviewBinding* binding) {
+                   patch::PreviewBinding* binding,const patch::EditorOptions* editor) {
     if (!valid_result(result) || result->json || result->message || result->summary)
         return HOTSPLICE_INVALID_ARGUMENT;
     try {
@@ -252,7 +267,7 @@ static int execute(const hotsplice_request_v1* incoming,hotsplice_result_v1* res
             });
             if (validation.status!=HOTSPLICE_OK) outcome=std::move(validation);
         } else {
-            outcome=capture([&] { return dispatch(*request,{.request=*request,.binding=binding}); });
+            outcome=capture([&] { return dispatch(*request,{.request=*request,.binding=binding,.editor=editor}); });
         }
         result->json=copy(outcome.report.json);
         result->summary=copy(outcome.report.summary);
@@ -266,10 +281,11 @@ static int execute(const hotsplice_request_v1* incoming,hotsplice_result_v1* res
 }
 
 extern "C" int hotsplice_execute(const hotsplice_request_v1* request,hotsplice_result_v1* result) {
-    return execute(request,result,nullptr);
+    return execute(request,result,nullptr,nullptr);
 }
 
-int patch::execute_guided(const hotsplice_request_v1* request,hotsplice_result_v1* result,PreviewBinding& binding) {
-    binding.matched=false;
-    return execute(request,result,&binding);
+int patch::execute_cli(const hotsplice_request_v1* request,hotsplice_result_v1* result,
+                       PreviewBinding* binding,const EditorOptions& editor) {
+    if (binding) binding->matched=false;
+    return execute(request,result,binding,&editor);
 }

@@ -63,7 +63,7 @@ position entered as `sample 48000` still selects an audio sample.
   content or mixing conventions. Identify the track and slots explicitly.
   A declared L/R pair identifies speakers, and cannot identify a stem or
   tell LtRt from LoRo.
-- Check delivery notes with `describe --expect-codec '422 HQ' --expect-rate 23.98 --expect-raster UHD`.
+- Check delivery notes with `hotsplice describe master.mov --expect-codec '422 HQ' --expect-rate 23.98 --expect-raster UHD`.
   The codec check recognizes `PXY` and `422 Proxy`, `422 LT`, `422`,
   `422 HQ`, `4444`, and `4444XQ` or `4444 XQ`. You can prefix those profiles with `ProRes `. You can also use `DNxHD` or
   `DNxHR` followed by `LB`, `SQ`, `HQ` or `HQX`, and `CineForm`.
@@ -79,12 +79,11 @@ position entered as `sample 48000` still selects an audio sample.
   a sequence, a source clip or a VFX plate. Identify the file and the
   counting origin before using it.
 - **QC lists, CMX3600 EDLs and marker exports** are not accepted as splice
-  lists. The native JSON batch format takes explicit paths and a canonical
-  position for each job. Use individual reviewed plans for notes that need
-  interpretation.
+  lists. Type the notes into a [fix list](FIX-LISTS.md) yourself, and check each one
+  in the preview.
 
 References for keypad entry and inclusive marks
 [Avid MediaCentral](https://mediacentral.avid.com/mccux/Content/MCUX_Users_Guide/Entering_Timecode_to_Cue_a_Frame.htm),
-[Avid film settings](https://resources.avid.com/SupportFiles/attach/Media_Composer_Editing_Guide_8.3.pdf#page=186),
+Avid film settings (Media Composer Editing Guide 8.3, PDF page 186),
 [DaVinci Resolve Reference Manual](https://documents.blackmagicdesign.com/UserManuals/DaVinci_Resolve_11_Reference_Manual.pdf#page=297),
 [Adobe Premiere](https://helpx.adobe.com/uk/premiere/desktop/organize-media/apply-labeling/enter-timecode.html).

@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -17,7 +16,7 @@ import zipfile
 
 from generate_formats import DESCRIPTION, FORMATS, formatted
 from managed_approval import ApprovalFailure
-from workflow import APPROVAL_LIMIT, ENTRY, INSPECT_TIMEOUT, Refusal, Workflow, digest, encode, shell_command, unsafe
+from workflow import APPROVAL_LIMIT, ENTRY, INSPECT_TIMEOUT, Refusal, Workflow, digest, encode, external_executable, find_executable, shell_command, shown_path, unsafe
 
 CONFIGS = {
     "claude": (".mcp.json", "mcpServers"),
@@ -49,8 +48,8 @@ def desktop_config():
     return None
 
 
-def detect():
-    found = [client for client, command in COMMANDS.items() if shutil.which(command)]
+def detect(root):
+    found = [client for client, command in COMMANDS.items() if find_executable(command, root)]
     desktop = desktop_config()
     if desktop and desktop.is_file():
         found.append("desktop")
@@ -65,7 +64,11 @@ def detect():
                                  ("vscode", "Programs/Microsoft VS Code/Code.exe"),
                                  ("windsurf", "Programs/Windsurf/Windsurf.exe"),
                                  ("desktop", "AnthropicClaude/claude.exe")):
-            if client not in found and (local / relative).is_file():
+            if client not in found:
+                try:
+                    external_executable(local / relative, root)
+                except Refusal:
+                    continue
                 found.append(client)
     return [client for client in found if client != "desktop"]
 
@@ -112,7 +115,18 @@ def cfg_entry(workflow, client):
     return entry
 
 
-def changes_for_setup(workflow, clients, desktop):
+def desktop_conflict(entry):
+    """Claude Desktop holds one Hot/Splice entry, so name the folder that has it."""
+    args = entry.get("args") if isinstance(entry, dict) else None
+    where = ""
+    if isinstance(args, list) and "--root" in args[:-1]:
+        where = f" for the folder {shown_path(args[args.index('--root') + 1])}"
+    return Refusal("desktop_in_use", f"Claude Desktop is already connected to Hot/Splice{where}. It can use one folder at a time. "
+                   "Run hotsplice-agent uninstall in that folder, then run setup here again. "
+                   "If you added the entry by hand, remove it in Claude under Settings, Developer.")
+
+
+def changes_for_setup(workflow, clients, desktop, read):
     staged = []
     configured = set()
     for client in clients:
@@ -121,27 +135,26 @@ def changes_for_setup(workflow, clients, desktop):
             path = workflow.root / relative if relative else desktop
             if path is None:
                 raise Refusal("desktop_path", "Supply --desktop-config for this Claude Desktop installation.")
-            original = None if path in configured else data_at(path)
+            original = None if path in configured else read(path)
             config = dictionary(original, path)
             entry = cfg_entry(workflow, client)
             table = config.setdefault(key, {})
             if path not in configured:
                 if client == "desktop" and isinstance(table, dict) and "hotsplice" in table:
-                    print("Keep the existing Claude Desktop registration. Project setup will continue.")
-                else:
-                    if not isinstance(table, dict) or "hotsplice" in table:
-                        raise Refusal("config_conflict", f"{path.name} already has a conflicting server entry. Review it before setup.")
-                    table["hotsplice"] = entry
-                    new = formatted(config).encode("utf-8")
-                    preview = formatted({key: {"hotsplice": entry}})
-                    if original is not None:
-                        preview = "Reformat existing JSON while keeping its other settings. Save its original bytes privately.\n" + preview
-                    staged.append((path, original, new, {"kind": "json", "key": key, "entry": entry,
-                                   "new_table": key not in dictionary(original, path)}, preview))
-                    configured.add(path)
+                    raise desktop_conflict(table["hotsplice"])
+                if not isinstance(table, dict) or "hotsplice" in table:
+                    raise Refusal("config_conflict", f"{path.name} already has a conflicting server entry. Review it before setup.")
+                table["hotsplice"] = entry
+                new = formatted(config).encode("utf-8")
+                preview = formatted({key: {"hotsplice": entry}})
+                if original is not None:
+                    preview = "Reformat existing JSON while keeping its other settings. Save its original bytes privately.\n" + preview
+                staged.append((path, original, new, {"kind": "json", "key": key, "entry": entry,
+                               "new_table": key not in dictionary(original, path)}, preview))
+                configured.add(path)
         elif client == "codex":
             path = workflow.root / ".codex/config.toml"
-            original = data_at(path)
+            original = read(path)
             entry = cfg_entry(workflow, client)
             # JSON string/array literals for ordinary local paths are also TOML basic strings/arrays.
             command, args = (json.dumps(entry[key], ensure_ascii=False) for key in ("command", "args"))
@@ -156,7 +169,7 @@ def changes_for_setup(workflow, clients, desktop):
         if client in SKILLS:
             relative = SKILLS[client]
             path = workflow.root / relative
-            original = data_at(path)
+            original = read(path)
             source = (FORMATS / relative).read_text(encoding="utf-8")
             source = source.replace("python3 AGENT_SCRIPT", shell_command(workflow.command())).replace(
                 "Use the companion CLI launcher displayed during setup.", "Use the companion CLI launcher shown below.")
@@ -281,18 +294,24 @@ def confirm(action, verb):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise Refusal("terminal_required", "Run this command in a local terminal to confirm changes, or add --print to preview.")
     code = action + " " + secrets.token_hex(3).upper()
-    if input(f"Type {code} to {verb}. ") != code:
+    try:
+        answer = input(f"Type {code} to {verb}. ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = None
+    if answer != code:
         raise Refusal("setup_declined", "Confirmation was declined. No configuration files were changed.")
 
 
 def print_deny_rules(workflow, clients):
-    print("These optional rules target matching companion approvals and native write commands, including direct picture, audio, and batch writes.")
+    print("These optional rules target matching companion approvals and native write commands, including direct picture, audio, multi-fix and batch writes.")
     print("Use a sandbox or an MCP-only client to restrict native writes, including the interactive guide.")
     names = sorted({"hotsplice", "hotsplice.exe", workflow.cli.name})
     operations = ("approve", "apply", "_worker")
-    native_write_tokens = ("apply", "_apply-stdin", "splice", "audio", "batch",
+    native_write_tokens = ("apply", "_apply-stdin", "splice", "splice-many", "audio", "batch",
+                           "patch", "overwrite", "drop-in", "punch-in",
                            "-i", "-patch", "-audio", "-at", "-at-sample",
-                           "-map-a", "-from-sample", "-samples")
+                           "-map-a", "-from-sample", "-samples", "--accept-levels")
     if "claude" in clients:
         print("\nMerge into .claude/settings.local.json.")
         deny = []
@@ -314,9 +333,13 @@ def print_deny_rules(workflow, clients):
         script_end = command.index(str(ENTRY)) + 1
         prefixes += [[*command[:script_end], "--json", *command[script_end:], operation] for operation in operations]
         global_flags = ["--json", "--progress", "--verbose"]
+        codex_write_tokens = (*native_write_tokens, "--full-decode", "--at", "--map",
+                              "--fade", "-xfade-samples", "--track", "--in", "--record-in", "--mark-in",
+                              "--out", "--record-out", "--mark-out", "--duration", "--dur",
+                              "--source-in", "--donor-in")
         for exe in sorted({*names, str(workflow.cli)}):
             for count in range(len(global_flags) + 1):
-                prefixes.append([exe, *([global_flags] * count), list(native_write_tokens)])
+                prefixes.append([exe, *([global_flags] * count), list(codex_write_tokens)])
         for prefix in prefixes:
             print(f'prefix_rule(pattern = {json.dumps(prefix, ensure_ascii=False)}, decision = "forbidden")')
     if "gemini" in clients:
@@ -340,20 +363,26 @@ def install(workflow, options):
         print(APPROVAL_LIMIT)
     else:
         print(APPROVAL_LIMIT)
-    clients = list(dict.fromkeys(options.clients or detect()))
-    if not clients:
-        raise Refusal("clients_missing", "No clients were detected. Choose clients explicitly with --clients.")
     if options.print_deny_rules:
-        print_deny_rules(workflow, clients)
+        print_deny_rules(workflow, options.clients or ["claude", "codex", "gemini"])
         return
+    clients = list(dict.fromkeys(options.clients or detect(workflow.root)))
+    if not clients:
+        raise Refusal("clients_missing", "No AI tool was found that setup can connect by itself. For Claude Desktop, run hotsplice-agent setup --clients desktop. For Claude Code, run hotsplice-agent setup --clients claude.")
     if {"claude", "codex", "gemini"}.intersection(clients):
         print("Add --print-deny-rules to preview optional shell rules for your client.")
     desktop = Path(options.desktop_config).absolute() if options.desktop_config else desktop_config()
     manifest = workflow.state / "setup.json"
-    if data_at(manifest) is not None:
-        raise Refusal("setup_exists", "This workspace is already set up. Run doctor or uninstall before reinstalling.")
-    planned = changes_for_setup(workflow, clients, desktop)
-    entries = []
+    raw = data_at(manifest)
+    previous = {Path(entry["path"]): entry for entry in load_manifest(raw)} if raw is not None else {}
+
+    def read(path):
+        """A file as it would be without the entry an earlier setup added."""
+        return removal(previous[path])[2] if path in previous else data_at(path)
+
+    planned = changes_for_setup(workflow, clients, desktop, read)
+    replaced = {path for path, *_ in planned}
+    entries = [entry for path, entry in previous.items() if path not in replaced]
     changes = []
     for path, original, new, record, preview in planned:
         print(f"\n{path}\n{preview.rstrip()}")
@@ -361,15 +390,19 @@ def install(workflow, options):
                         "installed": file_digest(new)})
         if record["kind"] == "json":
             entries[-1]["original"] = base64.b64encode(original).decode("ascii") if original is not None else None
-        changes.append((path, original, new, record))
+        changes.append((path, data_at(path), new, record))
     print(f"\n{manifest}\nTrack these managed entries for uninstall.")
     if options.print:
         return
     confirm("INSTALL", "install")
     workflow.initialize()
     with setup_lock(workflow.state):
-        apply_changes([*changes, (manifest, None, encode(entries).encode("ascii"), None)])
-    print("Hot/Splice is ready. Open or restart your agent in this workspace.")
+        apply_changes([*changes, (manifest, raw, encode(entries).encode("ascii"), None)])
+    print("Hot/Splice is connected.")
+    if "desktop" in clients:
+        print("Quit Claude completely, then open it again. Closing its window isn't enough.")
+    if set(clients) != {"desktop"}:
+        print("Open your AI tool in this folder. If it's already open, restart it.")
 
 
 def uninstall(workflow, options):
@@ -424,8 +457,9 @@ def load_manifest(raw):
 
 def doctor(workflow, options):
     workflow.initialize()
+    cli = workflow.checked_cli()
     try:
-        check = subprocess.run([workflow.cli, "--help"], capture_output=True, timeout=10)
+        check = subprocess.run([cli, "--help"], capture_output=True, timeout=10)
     except subprocess.TimeoutExpired as exc:
         raise Refusal("cli_timeout", "Hot/Splice did not start in time. Check that the executable runs locally.") from exc
     if check.returncode != 0 or b"--json" not in check.stdout or b"check-donor" not in check.stdout:
@@ -437,7 +471,7 @@ def doctor(workflow, options):
             if original is None or original == new:
                 raise Refusal("config_missing", "A managed Hot/Splice entry is missing. Uninstall and run setup again.")
     staging = workflow.abandoned_staging()
-    message = "Hot/Splice found the CLI and approval folder."
+    message = f"Hot/Splice CLI {shown_path(cli)}. The approval folder is available."
     if staging:
         message += " An interrupted job left private staging. Check the listed folders before removing them."
         if not options.json:
@@ -451,9 +485,39 @@ def doctor(workflow, options):
         except ApprovalFailure as exc:
             approval_ready = False
             message += " " + str(exc)
-    print(encode({"ready": not staging and approval_ready, "managed_setup": bool(raw), "message": message,
+    print(encode({"ready": not staging and approval_ready, "cli": str(cli),
+                  "managed_setup": bool(raw), "message": message,
                   "abandoned_staging": staging,
                   "approval_mode": "system" if workflow.approval else "typed"}) if options.json else message)
+
+
+def desktop_manifest(version):
+    """Describe the Claude Desktop extension. It must not name anything on the computer that builds it."""
+    from hotsplice_agent import TOOLS
+
+    project = "https://github.com/pixeltoolspost/hotsplice"
+    settings = ["--root", "${user_config.workspace}", "--hotsplice=${user_config.hotsplice}", "serve"]
+    return {
+        "manifest_version": "0.3", "name": "hotsplice", "display_name": "Hot/Splice", "version": version,
+        "description": "Replace shots in a finished MOV or MXF master without exporting it again.",
+        "long_description": "Ask Claude to check a fix against your master and plan the edit. You approve each plan by typing "
+                            "a confirmation in your own terminal. Hot/Splice then writes a new movie and leaves your master as it was.\n\n"
+                            "Install Hot/Splice and Python 3.11 or later before you turn this on.",
+        "author": {"name": "PixelTools"}, "homepage": project,
+        "documentation": project + "/blob/main/docs/AGENT-SETUP.md", "support": project + "/issues",
+        "license": "GPL-3.0-only",
+        "server": {"type": "python", "entry_point": "hotsplice_agent.py", "mcp_config": {
+            "command": "/bin/sh", "args": ["${__dirname}/desktop_launch.sh", *settings],
+            "platform_overrides": {"win32": {
+                "command": "py.exe", "args": ["-3", "-I", "${__dirname}/hotsplice_agent.py", *settings]}}}},
+        "tools": [{"name": name, "description": description} for name, (description, _) in TOOLS.items()],
+        "compatibility": {"platforms": ["darwin", "win32"], "runtimes": {"python": ">=3.11"}},
+        "user_config": {
+            "workspace": {"type": "directory", "title": "Media folder", "required": True,
+                          "description": "The folder with your master and fix. Claude can read movies only in this folder."},
+            "hotsplice": {"type": "file", "title": "hotsplice.exe (Windows only)", "required": False,
+                          "description": "On Windows, choose hotsplice.exe in your Hot/Splice folder. On a Mac, leave this empty."}},
+    }
 
 
 def bundle(workflow, options):
@@ -464,20 +528,10 @@ def bundle(workflow, options):
     if path.suffix.lower() != suffix:
         raise Refusal("bundle_destination", f"Choose a filename ending in {suffix}.")
     if options.kind == "desktop":
-        manifest = {
-            "manifest_version": "0.3", "name": "hotsplice", "version": options.version,
-            "description": DESCRIPTION, "author": {"name": "PixelTools"}, "license": "GPL-3.0-only",
-            "compatibility": {"platforms": ["darwin", "win32"], "runtimes": {"python": ">=3.11,<4.0"}},
-            "server": {"type": "python", "entry_point": "hotsplice_agent.py", "mcp_config": {
-                "command": "${user_config.python}", "args": ["${__dirname}/hotsplice_agent.py",
-                    "--root", "${user_config.workspace}", "--hotsplice", "${user_config.hotsplice}", "serve"]}},
-            "user_config": {key: {"type": "directory" if key == "workspace" else "file", "title": title,
-                                  "description": title, "required": True}
-                            for key, title in (("python", "Python executable"), ("workspace", "Media workspace"),
-                                               ("hotsplice", "Hot/Splice executable"))},
-        }
+        manifest = desktop_manifest(options.version)
         files = {"manifest.json": formatted(manifest)}
-        files.update({name: ENTRY.with_name(name).read_bytes() for name in ("hotsplice_agent.py", "workflow.py", "managed_approval.py")})
+        files.update({name: ENTRY.with_name(name).read_bytes() for name in
+                      ("hotsplice_agent.py", "workflow.py", "managed_approval.py", "desktop_launch.sh")})
     else:
         source = FORMATS / "gemini-extension"
         manifest = json.loads((source / "gemini-extension.json.in").read_bytes())
@@ -488,7 +542,12 @@ def bundle(workflow, options):
     try:
         with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
             for name, data in files.items():
-                archive.writestr(name, data)
+                # A fixed date and mode make the same source give the same file.
+                item = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+                item.compress_type = zipfile.ZIP_DEFLATED
+                item.create_system = 3
+                item.external_attr = (stat.S_IFREG | 0o644) << 16
+                archive.writestr(item, data)
     except FileExistsError as exc:
         raise Refusal("bundle_destination", "That bundle already exists. Choose a new filename.") from exc
     print("Created a local bundle.")

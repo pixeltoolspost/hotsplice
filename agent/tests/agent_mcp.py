@@ -12,13 +12,18 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 from agent_mcp_terminal import confirm
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 ENTRY = Path(__file__).resolve().parents[2] / "agent" / "hotsplice_agent.py"
-BINARY, MASTER, DONOR, INCOMPATIBLE, DF = map(lambda value: Path(value).resolve(), sys.argv[1:])
+BINARY, MASTER, DONOR, INCOMPATIBLE, DF, *QC_CLOCK = (Path(value).resolve() for value in sys.argv[1:])
+# An MXF pair runs the same picture workflow. A fix list needs a MOV master.
+EXT = MASTER.suffix
+if QC_CLOCK and len(QC_CLOCK) != 2:
+    raise SystemExit("Supply both the inherited-timecode master and its picture donor.")
 
 
 def sdk_is_error(result):
@@ -29,16 +34,16 @@ def sdk_is_error(result):
 
 
 def approve(command, plan_id):
-    confirm([*command, "approve", plan_id], rb"Type (APPROVE [A-Z0-9]+) to approve")
+    confirm([*command, "approve", plan_id], rb"CLI +[^\r\n]+[\s\S]*?Type (APPROVE [A-Z0-9]+) to approve")
 
 
 async def exercise(project, state):
     command = [sys.executable, str(ENTRY), "--root", str(project), "--state", str(state),
                "--hotsplice", str(BINARY)]
-    for source, name in [(MASTER, "master.mov"), (DONOR, "donor.mov"),
-                         (INCOMPATIBLE, "bad.mov"), (DF, "df.mov")]:
+    for source, name in [(MASTER, f"master{EXT}"), (DONOR, f"donor{EXT}"),
+                         (INCOMPATIBLE, f"bad{EXT}"), (DF, f"df{EXT}")]:
         shutil.copy2(source, project / name)
-    outside = project.parent / "outside.mov"
+    outside = project.parent / f"outside{EXT}"
     shutil.copy2(MASTER, outside)
 
     parameters = StdioServerParameters(command=command[0], args=[*command[1:], "serve"])
@@ -46,7 +51,7 @@ async def exercise(project, state):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = {item.name for item in (await session.list_tools()).tools}
-            assert tools == {"inspect", "describe", "check_donor", "timecode", "plan", "apply",
+            assert tools == {"inspect", "describe", "check_donor", "timecode", "plan", "plan_many", "apply",
                              "verify", "job_status", "cancel_job"}, tools
 
             async def call(name, code=None, **arguments):
@@ -61,8 +66,12 @@ async def exercise(project, state):
             async def terminal(job_id):
                 async with asyncio.timeout(45):
                     while True:
-                        job = await call("job_status", job_id=job_id)
-                        if job["state"] in {"succeeded", "failed", "cancelled"}:
+                        result = await session.call_tool("job_status", {"job_id": job_id})
+                        job = json.loads(result.content[0].text)
+                        # A loaded computer can keep the database busy. The reply says to wait and ask again.
+                        busy = sdk_is_error(result) and job.get("code") == "state_busy"
+                        assert busy or not sdk_is_error(result), job
+                        if not busy and job["state"] in {"succeeded", "failed", "cancelled"}:
                             return job
                         await asyncio.sleep(0.05)
 
@@ -71,53 +80,56 @@ async def exercise(project, state):
                 return json.loads(result.stdout)
 
             for name in ("inspect", "describe"):
-                expected = native(name, project / "master.mov")
+                expected = native(name, project / f"master{EXT}")
                 if "path" in expected["result"]:
-                    expected["result"]["path"] = "master.mov"
-                assert await call(name, input="master.mov") == expected
+                    expected["result"]["path"] = f"master{EXT}"
+                assert await call(name, input=f"master{EXT}") == expected
 
             async def plan(**args):
                 job = await terminal((await call("plan", **args))["job_id"])
                 assert job["state"] == "succeeded", job
                 return job["result"]
-            assert await call("timecode", input="df.mov", label="01:02:59;20",
-                              slate_offset=1) == native("timecode", project / "df.mov", "01:02:59;20",
+            assert await call("timecode", input=f"df{EXT}", label="01:02:59;20",
+                              slate_offset=1) == native("timecode", project / f"df{EXT}", "01:02:59;20",
                                                        "--slate-offset", "1")
-            assert (await call("check_donor", master="master.mov", donor="donor.mov"))["result"]["compatible"]
-            mismatch = await call("check_donor", "picture_rate_mismatch", master="master.mov", donor="bad.mov")
+            assert (await call("check_donor", master=f"master{EXT}", donor=f"donor{EXT}"))["result"]["compatible"]
+            mismatch = await call("check_donor", "picture_rate_mismatch", master=f"master{EXT}", donor=f"bad{EXT}")
             assert mismatch["result"]["render_settings"]
-            await call("inspect", "invalid_path", input="../outside.mov")
+            await call("inspect", "invalid_path", input=f"../outside{EXT}")
             await call("inspect", "invalid_path", input=str(outside))
             if os.name != "nt":
-                (project / "link.mov").symlink_to(outside)
-                await call("inspect", "invalid_path", input="link.mov")
+                (project / f"link{EXT}").symlink_to(outside)
+                await call("inspect", "invalid_path", input=f"link{EXT}")
                 (project / "link-dir").symlink_to(project.parent, target_is_directory=True)
-                await call("inspect", "invalid_path", input="link-dir/outside.mov")
+                await call("inspect", "invalid_path", input=f"link-dir/outside{EXT}")
 
-            fields = dict(master="master.mov", donor="donor.mov", first=2, end=5, donor_first=2)
+            fields = dict(master=f"master{EXT}", donor=f"donor{EXT}", first=2, end=5, donor_first=2)
             started = time.monotonic()
-            result = await plan(**fields, destination="corrected.mov")
-            expected = native("plan", project / "master.mov", project / "donor.mov", "2", "5", "2")
+            result = await plan(**fields, destination=f"corrected{EXT}")
+            expected = native("plan", project / f"master{EXT}", project / f"donor{EXT}", "2", "5", "2")
             del expected["plan_text"]
-            expected["result"]["master"]["path"] = "master.mov"
-            expected["result"]["donor"]["path"] = "donor.mov"
+            expected["result"]["master"]["path"] = f"master{EXT}"
+            expected["result"]["donor"]["path"] = f"donor{EXT}"
             assert result["native"] == expected, result
+            if EXT == ".mov":
+                metadata = result["native"]["result"]["master_metadata"]
+                assert "lens" in metadata and "color_range" in metadata["color"], metadata
             plan_id = result["plan_id"]
             await call("apply", "approval_required", plan_id=plan_id)
             await call("apply", "unknown_plan", plan_id="0" * 32)
             await call("apply", "invalid_arguments", plan_id=plan_id, approval="forged")
-            await call("apply", "invalid_arguments", plan_id=plan_id, destination="other.mov")
+            await call("apply", "invalid_arguments", plan_id=plan_id, destination=f"other{EXT}")
             piped = subprocess.run([*command, "approve", plan_id], input="APPROVE\n",
                                    text=True, capture_output=True, timeout=10)
             assert piped.returncode != 0
-            assert not (project / "corrected.mov").exists()
+            assert not (project / f"corrected{EXT}").exists()
 
-            stale = (await plan(**fields, destination="stale.mov"))["plan_id"]
+            stale = (await plan(**fields, destination=f"stale{EXT}"))["plan_id"]
             approve(command, stale)
-            original = project / "donor.mov"
+            original = project / f"donor{EXT}"
             donor_data = original.read_bytes()
-            offset = 0
-            while offset < len(donor_data):
+            offset, size = 0, len(donor_data)
+            while EXT == ".mov" and offset < len(donor_data):
                 size, kind = struct.unpack_from(">I4s", donor_data, offset)
                 assert size >= 8
                 if kind == b"mdat":
@@ -130,34 +142,35 @@ async def exercise(project, state):
                 media.write(bytes([donor_data[offset] ^ 1]))
             job = await terminal((await call("apply", plan_id=stale))["job_id"])
             assert job["state"] == "failed" and job["error"]["code"] == "input_changed", job
-            assert not (project / "stale.mov").exists()
+            assert not (project / f"stale{EXT}").exists()
             with original.open("r+b") as media:
                 media.seek(offset)
                 media.write(donor_data[offset:offset + 1])
 
-            edited = (await plan(**fields, destination="edited.mov"))["plan_id"]
+            edited = (await plan(**fields, destination=f"edited{EXT}"))["plan_id"]
             approve(command, edited)
             with closing(sqlite3.connect(state / "workflow.sqlite3")) as db, db:
-                db.execute("UPDATE plans SET body=replace(body, 'edited.mov', 'other.mov') WHERE id=?", (edited,))
+                db.execute("UPDATE plans SET body=replace(body, ?, ?) WHERE id=?",
+                           (f"edited{EXT}", f"other{EXT}", edited))
             await call("apply", "plan_changed", plan_id=edited)
-            assert not (project / "other.mov").exists()
+            assert not (project / f"other{EXT}").exists()
 
-            occupied = (await plan(**fields, destination="occupied.mov"))["plan_id"]
+            occupied = (await plan(**fields, destination=f"occupied{EXT}"))["plan_id"]
             approve(command, occupied)
-            (project / "occupied.mov").write_bytes(b"existing file")
+            (project / f"occupied{EXT}").write_bytes(b"existing file")
             job = await terminal((await call("apply", plan_id=occupied))["job_id"])
             assert job["state"] == "failed" and job["error"]["code"] == "destination_exists", job
-            assert (project / "occupied.mov").read_bytes() == b"existing file"
+            assert (project / f"occupied{EXT}").read_bytes() == b"existing file"
 
             approve(command, plan_id)
             job = await terminal((await call("apply", plan_id=plan_id))["job_id"])
             assert job["state"] == "succeeded", job
             await call("apply", "approval_used", plan_id=plan_id)
             job = await terminal((await call("verify", plan_id=plan_id))["job_id"])
-            assert job["state"] == "succeeded" and job["result"]["destination"] == "corrected.mov", job
+            assert job["state"] == "succeeded" and job["result"]["destination"] == f"corrected{EXT}", job
             print(f"Plan, safety controls, terminal approval, apply and verify took {time.monotonic() - started:.2f} s")
 
-            cancel_id = (await plan(**fields, destination="cancelled.mov",
+            cancel_id = (await plan(**fields, destination=f"cancelled{EXT}",
                                     full_decode=True))["plan_id"]
             approve(command, cancel_id)
             job_id = (await call("apply", plan_id=cancel_id))["job_id"]
@@ -165,17 +178,74 @@ async def exercise(project, state):
             assert cancellation["state"] in {"cancelling", "cancelled"}, cancellation
             job = await terminal(job_id)
             assert job["state"] == "cancelled", job
-            assert not (project / "cancelled.mov").exists()
+            assert not (project / f"cancelled{EXT}").exists()
             assert not list(project.glob(".hotsplice-*")), list(project.iterdir())
             assert original.read_bytes() == donor_data
+            with wave.open(str(project / "dialogue.wav"), "wb") as audio:
+                audio.setparams((1, 3, 48000, 256, "NONE", "not compressed"))
+                audio.writeframes(b"\x01\x02\x03" * 256)
+            fixes = project / "repairs.json"
+            edits = [
+                {"kind": "picture", "donor": f"donor{EXT}", "first": 2, "end": 5, "donor_first": 1},
+                {"kind": "audio", "donor": "dialogue.wav", "at_sample": 200, "donor_first": 0, "samples": 128, "map": "1.2=1.1"},
+            ]
+            request = dict(master=f"master{EXT}", fixes=fixes.name, destination=f"multi{EXT}")
+            fixes.write_text(json.dumps([edits[0], edits[1] | {"donor": f"../outside{EXT}"}]))
+            rejected = await terminal((await call("plan_many", **request))["job_id"])
+            assert rejected["state"] == "failed" and rejected["error"]["code"] == "invalid_path", rejected
+            fixes.write_text(json.dumps(edits))
+            planned = await terminal((await call("plan_many", **request))["job_id"])
+            if EXT == ".mxf":
+                assert planned["state"] == "failed" and "one fix at a time" in json.dumps(planned), planned
+                print("PASS a fix list for an MXF master is refused with the reason")
+                return
+            assert planned["state"] == "succeeded", planned
+            all_fixes = planned["result"]
+            assert [edit["donor"]["path"] for edit in all_fixes["native"]["result"]["edits"]] == [
+                f"donor{EXT}", "dialogue.wav"]
+            approved_id = all_fixes["plan_id"]
+            await call("apply", "approval_required", plan_id=approved_id)
+            assert all_fixes["native"]["result"]["master_metadata"] == metadata
+            confirm([*command, "approve", approved_id],
+                    rb"Master metadata[\s\S]*Master color[\s\S]*Channel 2 from donor track 1 channel 1"
+                    rb"[\s\S]*CLI +[^\r\n]+[\s\S]*Type (APPROVE [A-Z0-9]+) to approve")
+            # Editing the editable list must never change what the saved plan applies.
+            fixes.write_text(json.dumps([edits[0], edits[1] | {"at_sample": 400}]))
+            for operation in ("apply", "verify"):
+                completed = await terminal((await call(operation, plan_id=approved_id))["job_id"])
+                assert completed["state"] == "succeeded", completed
+                receipt = completed["result"]["native"]["result"]
+                assert receipt["media_verified"] and receipt["edits"][1]["tracks"][0]["first_sample"] == 200, completed
+            await call("apply", "approval_used", plan_id=approved_id)
+            print("PASS one MCP terminal approval binds each picture/PCM edit and a single destination")
+
+            if QC_CLOCK:
+                for source, name in zip(QC_CLOCK, (f"clock-master{EXT}", f"clock-donor{EXT}"), strict=True):
+                    shutil.copy2(source, project / name)
+                fixes.write_text(json.dumps([edits[0] | {"donor": f"clock-donor{EXT}"}, edits[1]]))
+                request = dict(master=f"clock-master{EXT}", fixes=fixes.name, destination=f"clock-result{EXT}")
+                preview = await terminal((await call("plan_many", **request))["job_id"])
+                assert preview["state"] == "succeeded", preview
+                result = preview["result"]
+                warning = "Master timecode does not match the picture clock."
+                assert warning in result["native"]["result"]["master_timecode_warning"], result
+                assert not (project / f"clock-result{EXT}").exists()
+                confirm([*command, "approve", result["plan_id"]],
+                        rb"Warning +[^\r\n]*Master timecode does not match the picture clock"
+                        rb"[\s\S]*Type (APPROVE [A-Z0-9]+) to approve")
+                completed = await terminal((await call("apply", plan_id=result["plan_id"]))["job_id"])
+                assert completed["state"] == "succeeded", completed
+                assert warning in completed["result"]["native"]["result"]["master_timecode_warning"], completed
+                print("PASS MCP returns the inherited master clock warning before approval and reports it after apply")
+
             def companion(*args):
                 result = subprocess.run([*command, *args, "--json"], capture_output=True, timeout=30)
                 assert result.returncode == 0, (args, result.stdout, result.stderr)
                 return json.loads(result.stdout)
 
-            assert companion("describe", "master.mov") == native("describe", project / "master.mov")
+            assert companion("describe", f"master{EXT}") == native("describe", project / f"master{EXT}")
             started = time.monotonic()
-            pending = companion("plan", "master.mov", "donor.mov", "2", "5", "2", "cli.mov")["job_id"]
+            pending = companion("plan", f"master{EXT}", f"donor{EXT}", "2", "5", "2", f"cli{EXT}")["job_id"]
             settled = await terminal(pending)
             assert settled["state"] == "succeeded", settled
             plan_id = settled["result"]["plan_id"]
@@ -185,7 +255,7 @@ async def exercise(project, state):
                 async with asyncio.timeout(30):
                     while (job := companion("job-status", job_id))["state"] in {"queued", "running"}:
                         await asyncio.sleep(0.05)
-                assert job["state"] == "succeeded" and job["result"]["destination"] == "cli.mov", job
+                assert job["state"] == "succeeded" and job["result"]["destination"] == f"cli{EXT}", job
             print(f"Standalone CLI plan, terminal approval, apply and verify took {time.monotonic() - started:.2f} s")
 
 

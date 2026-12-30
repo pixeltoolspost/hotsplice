@@ -100,5 +100,9 @@ private:
 
 std::filesystem::path from_utf8(std::string_view path);
 std::string to_utf8(const std::filesystem::path& path);
+// Return a text file's bytes as UTF-8. Windows PowerShell 5.1 saves redirected text as UTF-16 with a byte order mark.
+std::string decode_text(std::string bytes);
+// Escape every non-ASCII character in valid JSON. The text then survives a console with another code page.
+std::string ascii_json(std::string_view json);
 
 }

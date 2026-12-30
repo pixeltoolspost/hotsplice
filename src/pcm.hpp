@@ -11,6 +11,7 @@ struct PcmFormat {
     unsigned channels{},bits{};
     bool floating{},big_endian{};
     std::vector<std::string_view> labels;
+    bool inferred_layout=false;
 
     unsigned sample_bytes() const { return bits/8; }
     unsigned frame_bytes() const { return channels*sample_bytes(); }

@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.20)
-project(Hotsplice VERSION 0.9.0 LANGUAGES CXX)
+project(Hotsplice VERSION 0.10.0 LANGUAGES CXX)
 
 set(MEDIA_PATCH_CLI_NAME "hotsplice" CACHE STRING "Installed executable name")
 if(NOT MEDIA_PATCH_CLI_NAME MATCHES "^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
     message(FATAL_ERROR "MEDIA_PATCH_CLI_NAME must be a simple executable name.")
 endif()
+option(HOTSPLICE_MXF_WRITE "Repair MXF masters (beta)" ON)
 set(MEDIA_PATCH_DEPS_DIR "" CACHE PATH "Prefix created by scripts/build-deps.sh")
 if(NOT EXISTS "${MEDIA_PATCH_DEPS_DIR}/share/media-patch/deps.txt")
     message(FATAL_ERROR "Set MEDIA_PATCH_DEPS_DIR to the pinned dependency prefix created by scripts/build-deps.sh.")
 endif()
 file(READ "${MEDIA_PATCH_DEPS_DIR}/share/media-patch/deps.txt" dependency_build)
 string(STRIP "${dependency_build}" dependency_build)
-if(dependency_build STREQUAL "FFmpeg 9.0.2 LGPL-3.0-or-later; json-c 0.19 MIT; static")
+if(dependency_build STREQUAL "FFmpeg 9.0.2 LGPL-3.0-or-later; json-c 0.19 MIT; MOV and MXF with DNx and CineForm decoders; static")
     set(library_suffix "${CMAKE_STATIC_LIBRARY_SUFFIX}")
-elseif(APPLE AND dependency_build STREQUAL "FFmpeg 9.0.2 LGPL-3.0-or-later; json-c 0.19 MIT; shared-test")
+elseif(APPLE AND dependency_build STREQUAL "FFmpeg 9.0.2 LGPL-3.0-or-later; json-c 0.19 MIT; MOV and MXF with DNx and CineForm decoders; shared-test")
     set(library_suffix "${CMAKE_SHARED_LIBRARY_SUFFIX}")
 else()
-    message(FATAL_ERROR "Unsupported Hot/Splice dependency build: ${dependency_build}")
+    message(FATAL_ERROR "Unsupported Hot/Splice dependency build: ${dependency_build}. Build it again with scripts/build-deps.sh.")
 endif()
 
 option(MEDIA_PATCH_DAMAGED_INPUT_TEST "Build with sanitizers and add the damaged-input test" OFF)
@@ -36,8 +37,8 @@ elseif(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "Hot/Splice supports macOS, Windows and Linux")
 endif()
 
-add_library(patch_engine STATIC src/api.cpp src/audio.cpp src/codecs/prores.cpp src/engine.cpp src/mov.cpp
-    src/mov_identity.cpp src/oracle.cpp src/pcm.cpp src/platform.cpp src/wave.cpp
+add_library(patch_engine STATIC src/api.cpp src/audio.cpp src/codecs/cfhd.cpp src/codecs/prores.cpp src/codecs/vc3.cpp src/engine.cpp src/mov.cpp
+    src/mov_identity.cpp src/match.cpp src/mxf.cpp src/levels.cpp src/oracle.cpp src/pcm.cpp src/platform.cpp src/proof.cpp src/wave.cpp
     third_party/libebur128/ebur128.c ${platform_source})
 # The pinned source is also valid C++. Keep the standalone build's single-compiler setup.
 set_source_files_properties(third_party/libebur128/ebur128.c PROPERTIES LANGUAGE CXX)
@@ -82,6 +83,14 @@ set_target_properties(patch_cli PROPERTIES OUTPUT_NAME "${MEDIA_PATCH_CLI_NAME}"
 target_compile_definitions(patch_cli PRIVATE MEDIA_PATCH_CLI_NAME="${MEDIA_PATCH_CLI_NAME}"
     MEDIA_PATCH_VERSION="${PROJECT_VERSION}")
 target_link_libraries(patch_cli PRIVATE patch_engine)
+if(HOTSPLICE_MXF_WRITE)
+    target_sources(patch_engine PRIVATE src/mxf_verify.cpp src/mxf_write.cpp)
+    target_compile_definitions(patch_engine PRIVATE HOTSPLICE_MXF_WRITE)
+    add_executable(mxf_checks tests/mxf_checks.cpp)
+    target_compile_features(mxf_checks PRIVATE cxx_std_20)
+    target_compile_definitions(mxf_checks PRIVATE HOTSPLICE_MXF_WRITE)
+    target_link_libraries(mxf_checks PRIVATE patch_engine)
+endif()
 if(MEDIA_PATCH_DAMAGED_INPUT_TEST)
     add_executable(damaged_inputs tests/damaged_inputs.cpp)
     target_compile_features(damaged_inputs PRIVATE cxx_std_20)
@@ -138,7 +147,7 @@ if(HOTSPLICE_MANAGED_APPROVAL)
         RUNTIME DESTINATION . COMPONENT hotsplice-managed-approval)
     install(TARGETS patch_cli RUNTIME DESTINATION . COMPONENT hotsplice-managed-approval)
     install(FILES agent/hotsplice_agent.py agent/workflow.py agent/managed_approval.py
-        agent/setup_agents.py agent/generate_formats.py
+        agent/setup_agents.py agent/generate_formats.py agent/desktop_launch.sh
         DESTINATION agent COMPONENT hotsplice-managed-approval)
     install(DIRECTORY agent/skills DESTINATION agent COMPONENT hotsplice-managed-approval)
 endif()

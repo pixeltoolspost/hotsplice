@@ -9,7 +9,6 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import shlex
-import shutil
 import signal
 import sqlite3
 import stat
@@ -29,14 +28,47 @@ WORKER_START_GRACE = 60
 INSPECT_TIMEOUT = 14_400
 APPROVAL_LIMIT = ("Use a sandboxed agent or an MCP-only client. A terminal confirmation does not prove human presence. "
                   "Keep native writes out of the agent's shell, including apply, direct picture splices (-i ... -patch), "
-                  "audio writes (-audio), batch and the interactive guide. Protect approval state and client configuration.")
+                  "audio writes (-audio), splice-many, batch and the interactive guide. Protect approval state and client configuration.")
 RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])", re.IGNORECASE)
+
+
+# Command Prompt or PowerShell reads these inside quotes. PowerShell treats curly quotes as quotes too.
+SHELL_ACTIVE = "$`%!'\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
 
 
 def shell_command(argv):
     if os.name == "nt":
         return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
     return shlex.join(argv)
+
+
+def windows_paste_command(argv, system_root):
+    """Build one line that works pasted into both Command Prompt and Windows PowerShell.
+
+    PowerShell runs a quoted program only after &, which Command Prompt rejects. So the line starts PowerShell by its
+    full path, which also can't pick up a program planted in the media folder. Characters either shell would change,
+    such as % and $, are passed as character codes.
+    """
+    def word(text):
+        parts = [f"[char]{ord(part)}" if part in SHELL_ACTIVE else f"'{part}'"
+                 for part in re.split(f"([{re.escape(SHELL_ACTIVE)}])", text) if part] or ["''"]
+        if len(parts) == 1 and parts[0].startswith("'"):
+            return parts[0]
+        return "(" + "+".join(["''", *parts]) + ")"
+
+    shell = rf"{system_root}\System32\WindowsPowerShell\v1.0\powershell.exe"
+    return f'{shell} -NoProfile -Command "& {" ".join(map(word, argv))}"'
+
+
+def paste_command(argv):
+    if os.name == "nt":
+        return windows_paste_command(argv, os.environ.get("SystemRoot") or r"C:\Windows")
+    return shlex.join(argv)
+
+
+def recipe_text(raw):
+    """Decode a fix list. Windows PowerShell 5.1 saves redirected text as UTF-16 with a byte order mark."""
+    return raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
 
 
 @contextmanager
@@ -60,21 +92,115 @@ def worker_lock(path):
             yield True
 
 MAX_REPLY = 1024 * 1024
+STATE_PATIENCE = 10
+WORKER_STATE_PATIENCE = 60
 DONOR_REFUSALS = {
     "picture_rate_mismatch": "The donor frame rate differs. Export at the master frame rate.",
     "picture_geometry_mismatch": "The donor display size differs. Match the master display size and pixel aspect.",
     "picture_metadata_mismatch": "The donor picture metadata differs. Match the master picture and color settings.",
     "picture_description_mismatch": "The donor picture format differs. Export with the master picture codec and settings.",
-    "picture_bitstream_mismatch": "The donor encoding or color differs. Match the master's codec and color settings.",
+    "picture_bitstream_mismatch": "The donor encoding or color differs. Match the master's codec, quality and color settings.",
     "same_input": "The master and donor refer to the same file. Choose a separate donor movie.",
     "donor_exceeds_master": "The donor is longer than the master. Export just the pictures you want to replace.",
     "master_unavailable": "Hot/Splice could not open the master. Check the file path and permissions.",
     "donor_unavailable": "Hot/Splice could not open the donor. Check the file path and permissions.",
-    "master_rejected": "Hot/Splice could not read the master as a supported ProRes MOV.",
-    "donor_rejected": "Hot/Splice could not read the donor as a supported ProRes MOV.",
+    "container_mismatch": "The master and donor use different containers. Export the donor in the master's container.",
+    "picture_codec_mismatch": "The donor codec differs. Export with the master picture codec and settings.",
+    "master_rejected": "Hot/Splice could not read the master as a compatible movie.",
+    "donor_rejected": "Hot/Splice could not read the donor as a compatible movie.",
 }
+MOVIE_NAMES = {"QuickTime MOV": (".mov", ".qt"), "MXF": (".mxf",)}
+
+
+def levels_refusal(warning):
+    """An agent can't accept a levels change, so tell it who can."""
+    return (warning + "\nAn agent can't accept this. If the change is intended, a person can write the fix "
+            "in a terminal and accept it there.")
+
+
+MXF_WRAPPING = {"MXF OP1a": "frame", "MXF OP-Atom": "clip"}
+PRORES = ("ProRes 422 Proxy", "ProRes 422 LT", "ProRes 422", "ProRes 422 HQ", "ProRes 4444", "ProRes 4444 XQ")
 PHASES = {1: "Preparing inputs", 2: "Writing the new master", 3: "Verifying the movie",
           4: "Preparing to publish", 5: "Finishing the CLI check"}
+
+
+def valid_picture_contract(picture):
+    if picture.get("sample_entry") == "CFHD":
+        depth, chroma = picture.get("bit_depth"), picture.get("chroma")
+        alpha, pixel = picture.get("alpha"), picture.get("pixel_format")
+        return (picture.get("codec") == "CineForm" and type(depth) is int and "cid" not in picture
+                and ((depth == 10 and chroma == "4:2:2" and alpha is False and pixel is None)
+                     or (depth == 12 and chroma == "4:4:4"
+                         and ((alpha is False and pixel == "RGB") or (alpha is True and pixel == "RGBA")))))
+    return (picture.get("sample_entry") in ("AVdn", "AVdh")
+            and type(picture.get("cid")) is int and picture.get("bit_depth") in (8, 10, 12)
+            and ("container_bit_depth" not in picture
+                 or (picture["bit_depth"], picture["container_bit_depth"]) in ((8, 12), (10, 12), (12, 10))))
+
+
+def valid_plan_format(planned):
+    """Accept only plan formats whose picture terms the approval text can state."""
+    version, picture = planned.get("version"), planned.get("picture")
+    if version in (1, 2):
+        return True
+    if version not in (3, 5) or planned.get("identity_policy") != "preserve_master" or not isinstance(picture, dict):
+        return False
+    if version == 3:
+        return picture.get("container") == "QuickTime MOV" and valid_picture_contract(picture)
+    if (planned.get("picture_repair_support") != "beta"
+            or MXF_WRAPPING.get(picture.get("container")) != picture.get("wrapping") or "wrapping" not in picture):
+        return False
+    linked = planned.get("linked_files", [])
+    if (not isinstance(linked, list) or (linked and picture["container"] != "MXF OP-Atom")
+            or any(not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                   or not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256"))) for item in linked)):
+        return False
+    if picture.get("codec") in PRORES:
+        return "cid" not in picture
+    cid = picture.get("cid")
+    if "container_bit_depth" in picture and (type(cid) is not int or cid < 1272
+                                             or (picture.get("bit_depth"), picture["container_bit_depth"]) != (8, 12)):
+        return False
+    return (type(cid) is int and 1235 <= cid <= 1274 and picture.get("bit_depth") in (8, 10, 12)
+            and str(picture.get("codec")).startswith("DNxHR " if cid >= 1270 else "DNxHD "))
+
+
+def visible(text):
+    """Keep text from a media file or the CLI from controlling the approval terminal."""
+    return "".join(char if char == "\n" or not unicodedata.category(char).startswith("C") else "\ufffd" for char in str(text))
+
+
+def shown_path(path, *, ascii_only=False, windows=os.name == "nt"):
+    """Quote a path and escape its control characters. A Windows path keeps single backslashes. Elsewhere a
+    backslash can be part of a name, so it stays doubled and can't pass for an escape."""
+    text = (ascii if ascii_only else repr)(str(path))
+    return text.replace("\\\\", "\\") if windows else text
+
+
+def sentence(text):
+    text = str(text).strip()
+    return text if text.endswith((".", "?", "!")) else text + "."
+
+
+def donor_refusal(detail):
+    """Prefer the CLI's reason when it already says what to change."""
+    code, reason = detail["reason_code"], detail.get("reason")
+    advice = DONOR_REFUSALS.get(code, "The donor did not match the master. Check the returned render settings.")
+    if not isinstance(reason, str) or not reason:
+        return advice
+    if code.endswith("_rejected"):
+        return f"{advice} Reason: {sentence(reason)}"
+    if code.endswith("_mismatch"):
+        return sentence(reason) if reason[0].isupper() else f"{advice} Reason: {sentence(reason)}"
+    return advice
+
+
+def cli_refusal(message):
+    if message.startswith("incompatible "):
+        return f"The donor does not match the master. Use check_donor to see the settings to export. Reason: {sentence(message)}"
+    if message[:1].isupper():
+        return sentence(message)
+    return f"Hot/Splice refused this operation. Reason: {sentence(message)}"
 
 
 class Refusal(Exception):
@@ -91,6 +217,66 @@ def encode(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
+METADATA_LABELS = {
+    "camera_make": "Camera make", "camera_model": "Camera model", "camera_identifier": "Camera ID",
+    "lens": "Lens", "reel": "Reel", "scene": "Scene", "take": "Take", "vendor": "Vendor",
+    "timecode_reel": "Timecode reel", "log_gamut": "Log or gamut", "color_space_tag": "Color space",
+    "dolby_vision": "Dolby Vision", "start_timecode": "Start timecode",
+    "stored_timecode_counter": "Stored timecode frame count",
+    "bitstream_color_primaries": "Picture primaries", "bitstream_color_transfer": "Picture transfer",
+    "bitstream_color_matrix": "Picture matrix", "mov_color_primaries": "MOV primaries",
+    "mov_color_transfer": "MOV transfer", "mov_color_matrix": "MOV matrix", "color_range": "Color range",
+    "icc_profile": "ICC profile", "mastering_display": "Mastering display", "content_light": "Content light",
+    "gamma_16_16": "Gamma",
+}
+COLOR_CODES = {
+    "primaries": {1: "BT.709", 2: "unspecified", 5: "BT.601 625-line", 6: "BT.601 525-line", 9: "BT.2020",
+                  11: "DCI-P3", 12: "P3-D65"},
+    "transfer": {1: "BT.709", 2: "unspecified", 6: "BT.601", 8: "linear", 13: "sRGB", 14: "BT.2020 10-bit",
+                 15: "BT.2020 12-bit", 16: "PQ", 17: "DCI gamma 2.6", 18: "HLG"},
+    "matrix": {1: "BT.709", 2: "unspecified", 5: "BT.601", 6: "BT.601", 9: "BT.2020"},
+}
+
+
+def metadata_text(key, value):
+    """Match metadata_text in src/engine.cpp. tests/metadata.py compares the two."""
+    if isinstance(value, list):
+        return ", ".join(value)
+    if "_color_" in key:
+        name = COLOR_CODES[key.rsplit("_", 1)[1]].get(value)
+        return f"{name} ({value})" if name else f"code {value}"
+    if key == "gamma_16_16":
+        return f"{value / 65536:g}"
+    if key == "icc_profile":
+        return f"embedded, {value['profile_bytes']} bytes"
+    if key == "content_light":
+        return f"MaxCLL {value['max_cll']} cd/m², MaxFALL {value['max_fall']} cd/m²"
+    if key == "mastering_display":
+        points = "".join(f"{color} {value[color + '_x'] / 50000:g} {value[color + '_y'] / 50000:g}, "
+                         for color in ("red", "green", "blue", "white"))
+        return f"{points}{value['minimum_luminance'] / 10000:g} to {value['maximum_luminance'] / 10000:g} cd/m²"
+    return str(value)
+
+
+def show_metadata(media):
+    metadata = media.get("master_metadata")
+    if not metadata:
+        return
+    for title, fields in (("Master metadata", metadata), ("Master color", metadata.get("color", {}))):
+        print(title)
+        missing = []
+        for key, label in METADATA_LABELS.items():
+            if fields.get(key) == "not present":
+                missing.append(label)
+            elif key in fields:
+                text = f"  {label}: {metadata_text(key, fields[key])}"
+                encoding = sys.stdout.encoding or "utf-8"
+                print(text.encode(encoding, "replace").decode(encoding))
+        if missing:
+            print("  Not present: " + ", ".join(missing))
+    sys.stdout.flush()
+
+
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -103,6 +289,66 @@ def identity(path):
 def unsafe(info):
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def within_workspace(path, root):
+    # samefile also recognizes spelling aliases on a case-insensitive volume.
+    for directory in path.parents:
+        try:
+            if directory == root or directory.samefile(root):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def external_executable(value, root):
+    path = Path(value)
+    if not path.is_absolute():
+        raise Refusal("cli_path", "Supply an absolute executable path outside the media workspace.")
+    try:
+        resolved = path.resolve(strict=True)
+        if within_workspace(path, root) or within_workspace(resolved, root):
+            raise Refusal("cli_in_workspace", "Keep Hot/Splice and Python outside your media folder. Move them, or use a folder that holds only media.")
+        if resolved.is_file() and os.access(resolved, os.X_OK):
+            return resolved
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise Refusal("cli_missing", "That program wasn't found. Choose the installed copy of Hot/Splice, outside your media folder.")
+
+
+def find_executable(name, root, *, native_cli=False):
+    # Join the directory and executable ourselves. Windows shutil.which()
+    # can consult the current directory even when given a filtered PATH.
+    if os.name == "nt":
+        extensions = (".exe",) if native_cli else (".exe", ".cmd", ".bat", ".com")
+        names = [name + suffix for suffix in extensions]
+    else:
+        names = [name]
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        directory = Path(entry.strip('"') if os.name == "nt" else entry)
+        if not directory.is_absolute():
+            continue
+        for candidate in names:
+            try:
+                return external_executable(directory / candidate, root)
+            except Refusal:
+                continue
+    return None
+
+
+APP_CLI = "Contents/Resources/hotsplice"
+
+
+def installed_app(root):
+    """Desktop apps don't get the terminal's PATH, so look for the Mac app too."""
+    if sys.platform != "darwin":
+        return None
+    for applications in (Path("/Applications"), Path.home() / "Applications"):
+        cli = applications / "Hot-Splice.app" / APP_CLI
+        if cli.is_file():
+            return external_executable(cli, root)
+    return None
 
 
 def handle(value, kind):
@@ -124,30 +370,53 @@ def default_state(root):
 class Workflow:
     def __init__(self, root, executable, state, *, initialize=True):
         self.root_alias = Path(root).absolute()
-        self.root = self.root_alias.resolve(strict=True)
+        try:
+            self.root = self.root_alias.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise Refusal("root_missing", f"The media folder {shown_path(self.root_alias)} can't be opened. "
+                          "If it's on a drive, connect the drive. If you moved or renamed the folder, choose it again.") from exc
         if not self.root.is_dir():
             raise Refusal("invalid_root", "Choose an existing folder for the media workspace.")
         self.root_identity = identity(self.root)
+        self.patience = STATE_PATIENCE
+        home = Path.home()
+        if state is None and (home == self.root or within_workspace(home, self.root)):
+            raise Refusal("home_folder", "Use a folder that holds only your media. This one also holds your own settings. "
+                          "Put your master and fix in a folder of their own, open a terminal there and try again.")
+        external_executable(sys.executable, self.root)
         try:
             self.approval = discover_approval(ENTRY)
         except ApprovalFailure as exc:
             raise Refusal("approval_unavailable", str(exc)) from exc
-        found = self.approval.cli if self.approval else shutil.which(executable or "hotsplice")
-        if self.approval and executable and Path(executable).resolve() != Path(found).resolve():
-            raise Refusal("managed_cli_required", "Use the native Hot/Splice command installed with system approval.")
-        if not found:
-            raise Refusal("cli_missing", "Build or install Hot/Splice, then supply its executable with --hotsplice.")
-        self.cli = Path(found).resolve(strict=True)
+        if self.approval:
+            self.cli = external_executable(self.approval.cli, self.root)
+            if executable and external_executable(executable, self.root) != self.cli:
+                raise Refusal("managed_cli_required", "Use the native Hot/Splice command installed with system approval.")
+        elif executable is not None:
+            chosen = Path(executable)
+            self.cli = external_executable(chosen / APP_CLI if chosen.suffix == ".app" else chosen, self.root)
+        else:
+            self.cli = find_executable("hotsplice", self.root, native_cli=True) or installed_app(self.root)
+            if self.cli is None:
+                raise Refusal("cli_missing", "Hot/Splice wasn't found. On a Mac, drag it to Applications. "
+                              "On Windows, choose hotsplice.exe in the extension settings. "
+                              "In a terminal, add --hotsplice and the full path to it.")
         if os.name == "nt" and self.cli.suffix.lower() != ".exe":
-            raise Refusal("cli_missing", "Choose the Hot/Splice .exe file.")
+            raise Refusal("cli_missing", "Choose hotsplice.exe in your Hot/Splice folder.")
         candidate = Path(state).absolute() if state else default_state(self.root)
-        if candidate.resolve().is_relative_to(self.root):
+        if within_workspace(candidate.resolve() / "state", self.root):
             raise Refusal("state_in_workspace", "Choose a private approval folder outside the media workspace.")
         if candidate.is_symlink():
             raise Refusal("unsafe_state", "Choose a private approval folder without a symbolic link.")
         self.state = candidate.resolve()
         if initialize:
             self.initialize(candidate)
+
+    def present(self):
+        try:
+            return identity(self.root) == self.root_identity
+        except OSError:
+            return False
 
     def initialize(self, candidate=None):
         candidate = self.state if candidate is None else candidate
@@ -186,17 +455,24 @@ class Workflow:
             if row is None:
                 db.execute("INSERT INTO workspace VALUES (?)", (scope,))
             elif scope != row["scope"]:
+                # A remounted drive can come back with new file IDs. Keep the job history and drop every
+                # approval, since each one was given for the folder as it was then.
+                if json.loads(row["scope"])[0] == json.loads(scope)[0]:
+                    db.execute("UPDATE plans SET state='revoked' WHERE state IN ('pending','approved')")
+                    db.execute("UPDATE workspace SET scope=?", (scope,))
+                    return
                 raise Refusal("state_scope", "This approval folder belongs to another workspace. Choose a fresh approval folder.")
 
     def command(self):
-        isolation = ["-I", "-S"] if self.approval else []
+        external_executable(sys.executable, self.root)
+        isolation = ["-I", "-S"] if self.approval else ["-I"]
         return [sys.executable, *isolation, str(ENTRY), "--root", str(self.root_alias), "--state", str(self.state),
                 "--hotsplice", str(self.cli)]
 
     @contextmanager
     def transaction(self):
         try:
-            with closing(sqlite3.connect(self.database, timeout=2)) as db, db:
+            with closing(sqlite3.connect(self.database, timeout=self.patience)) as db, db:
                 db.row_factory = sqlite3.Row
                 db.execute("BEGIN IMMEDIATE")
                 yield db
@@ -242,7 +518,8 @@ class Workflow:
                 except FileNotFoundError:
                     if final and output:
                         return current
-                    raise Refusal("file_missing", "Choose an existing file or destination folder in the workspace.")
+                    raise Refusal("file_missing", f"{ascii(part)} was not found. Choose an existing "
+                                  f"{'file' if final else 'folder'} in the workspace.")
                 if unsafe(info) or (not final and not stat.S_ISDIR(info.st_mode)):
                     raise invalid()
                 if final:
@@ -254,10 +531,15 @@ class Workflow:
             raise invalid() from exc
         return current
 
+    def checked_cli(self):
+        if external_executable(self.cli, self.root) != self.cli:
+            raise Refusal("cli_changed", "The Hot/Splice executable path changed. Restart the companion with a trusted absolute path.")
+        return self.cli
+
     def native(self, args, watch=None, timeout=600, *, input_data=None):
         """The CLI uses stdout for one result and stderr for progress events."""
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        with subprocess.Popen([self.cli, "--json", *map(str, args)], cwd=self.root,
+        with subprocess.Popen([self.checked_cli(), "--json", *map(str, args)], cwd=self.root,
                               stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
                               env=helper_environment() if self.approval else None) as child:
@@ -314,21 +596,47 @@ class Workflow:
                         or type(data.get("status")) is not int or (child.returncode == 0) != (data["status"] == 0)):
                     raise ValueError
             except (ValueError, UnicodeError) as exc:
-                raise Refusal("cli_response", "Hot/Splice returned no valid result. Run doctor and check the CLI build.") from exc
+                raise Refusal("cli_response", "That program didn't answer like Hot/Splice. Check that the chosen file is hotsplice, or hotsplice.exe on Windows.") from exc
             if data["status"] != 0:
                 detail = data.get("result")
                 if isinstance(detail, dict) and isinstance(detail.get("reason_code"), str):
-                    code = detail["reason_code"]
-                    reason = DONOR_REFUSALS.get(code, "The donor did not match the master. Check the returned render settings.")
-                    raise Refusal(code, reason, data)
+                    raise Refusal(detail["reason_code"], donor_refusal(detail), data)
                 message = data.get("message") or "Hot/Splice refused this operation."
                 if "stale, edited or noncanonical plan" in message:
                     raise Refusal("input_changed", "The approved inputs changed. Create and approve a fresh plan.", data)
                 if "invalid half-open range" in message:
-                    raise Refusal("invalid_range", "Use a range that fits both files, with an exclusive end frame.", data)
+                    where = message.partition("invalid half-open range")[0]  # "Fix 2: " in a fix list
+                    raise Refusal("invalid_range", where + "Use a range that fits both files, with an exclusive end frame.", data)
                 data["cli_message"] = message
-                raise Refusal("cli_refused", "Hot/Splice refused this operation. Review the CLI details and adjust the inputs.", data)
+                if isinstance(detail, dict) and detail.get("levels_warning"):
+                    raise Refusal("levels_warning", levels_refusal(detail["levels_warning"]), data)
+                if "\nYour master: " in message:
+                    raise Refusal("picture_mismatch", message, data)
+                if message.startswith("Master rejected: "):
+                    raise Refusal("master_rejected", message, data)
+                raise Refusal("cli_refused", cli_refusal(message), data)
+            if data.get("message") and args[0] in ("plan", "_plan-many-stdin"):
+                raise Refusal("levels_warning", levels_refusal(data["message"]), data)
             return data
+
+    @staticmethod
+    def check_movie_name(target, container=None):
+        """The CLI writes the master's container whatever the name says, so the name has to agree."""
+        allowed = MOVIE_NAMES[container] if container else sum(MOVIE_NAMES.values(), ())
+        if target.name.startswith(".") or target.suffix.lower() not in allowed:
+            kind = {None: ".mov or .mxf", "MXF": ".mxf"}.get(container, ".mov")
+            raise Refusal("destination_name", f"Name the new movie to match the master, ending in {kind}.")
+
+    def preview(self, plan_text, target, watch):
+        """Check the destination and the picture levels before anyone is asked to approve."""
+        reply = self.native(["_apply-stdin", "--dry-run", target], watch, timeout=DAY,
+                            input_data=plan_text.encode("utf-8"))
+        found = reply.get("result")
+        if not isinstance(found, dict):
+            raise Refusal("cli_response", "Hot/Splice returned no preview. Run doctor and check the CLI build.")
+        if found.get("levels_warning"):
+            raise Refusal("levels_warning", levels_refusal(found["levels_warning"]), reply)
+        return {key: found[key] for key in ("levels_note",) if found.get(key)}
 
     def plan(self, job, watch, master, donor, first, end, donor_first, destination, full_decode=False):
         if first >= end:
@@ -336,6 +644,7 @@ class Workflow:
         m = self.path(master)
         d = self.path(donor)
         target = self.path(destination, output=True)
+        self.check_movie_name(target)
         parent = identity(target.parent)
         cli_digest = self.binary_digest()
         native = self.native(["plan", m, d, first, end, donor_first], watch, timeout=86_400)
@@ -346,9 +655,14 @@ class Workflow:
                 or (planned.get("first"), planned.get("end"), planned.get("donor_first")) != (first, end, donor_first)
                 or not all(isinstance(planned.get(role), dict) and re.fullmatch(
                     r"[0-9a-f]{64}", planned[role].get("sha256", "")) for role in ("master", "donor"))
+                or not valid_plan_format(planned)
                 or any(edit.get("kind") != "picture" for edit in planned.get("edits", []))
                 or not isinstance(native.get("plan_text"), str)):
             raise Refusal("cli_plan_schema", "This CLI plan format is not supported. Run doctor with a compatible CLI build.")
+        self.check_movie_name(target, "MXF" if planned["version"] == 5 else "QuickTime MOV")
+        findings = self.preview(native["plan_text"], target, watch)
+        if cli_digest != self.binary_digest():
+            raise Refusal("plan_changed", "The CLI changed during planning. Create a fresh plan.")
         if self.path(destination, output=True) != target or identity(target.parent) != parent:
             raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
         if encode(json.loads(native["plan_text"])) != encode(planned):
@@ -356,7 +670,78 @@ class Workflow:
         fields = {"master": str(m), "donor": str(d), "destination": str(target), "parent": parent,
                   "first": first, "end": end, "donor_first": donor_first, "channels": "retain_all_master",
                   "full_decode": full_decode, "native": native, "cli": str(self.cli),
-                  "cli_sha256": cli_digest}
+                  "cli_sha256": cli_digest, **findings}
+        self.save_plan(job, fields)
+
+    def plan_many(self, job, watch, master, fixes, destination, full_decode=False):
+        m = self.path(master)
+        manifest = self.path(fixes)
+        target = self.path(destination, output=True)
+        self.check_movie_name(target)
+        parent = identity(target.parent)
+        cli_digest = self.binary_digest()
+
+        def unique_fields(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError
+            return fields
+
+        try:
+            with manifest.open("rb") as stream:
+                raw = stream.read(2 * 65536 + 3)
+            text = recipe_text(raw) if len(raw) <= 2 * 65536 + 2 else ""
+            if not 0 < len(text.encode("utf-8")) <= 65536:
+                raise ValueError
+            edits = json.loads(text, object_pairs_hook=unique_fields)
+            if not isinstance(edits, list) or not 2 <= len(edits) <= 32:
+                raise ValueError
+            for edit in edits:
+                if not isinstance(edit, dict) or not isinstance(edit.get("donor"), str):
+                    raise ValueError
+                edit["donor"] = str(self.path(edit["donor"]))
+            recipe = encode(edits).encode("utf-8")
+            if len(recipe) > 65536:
+                raise ValueError
+        except (ValueError, RecursionError) as exc:
+            raise Refusal("invalid_fix_list", "Use a JSON array of 2 to 32 fixes with donor paths inside the workspace.") from exc
+        native = self.native(["_plan-many-stdin", m], watch, timeout=86_400, input_data=recipe)
+        fields = {"master": str(m), "donors": [edit["donor"] for edit in edits],
+                  "destination": str(target), "parent": parent, "full_decode": full_decode,
+                  "native": native, "cli": str(self.cli), "cli_sha256": cli_digest}
+        planned = self.multi_plan(fields)
+        if encode(planned) != encode(native.get("result")):
+            raise Refusal("cli_plan_schema", "The saved CLI plan disagrees with the returned plan. Run doctor.")
+        self.check_movie_name(target, "QuickTime MOV")
+        fields.update(self.preview(native["plan_text"], target, watch))
+        if cli_digest != self.binary_digest():
+            raise Refusal("plan_changed", "The CLI changed during planning. Create a fresh plan.")
+        if self.path(destination, output=True) != target or identity(target.parent) != parent:
+            raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
+        self.save_plan(job, fields)
+
+    @staticmethod
+    def multi_plan(body):
+        try:
+            native = json.loads(body["native"]["plan_text"])
+            def source(info, expected):
+                return Path(info["path"]) == Path(expected) and re.fullmatch(r"[0-9a-f]{64}", info["sha256"])
+
+            edits = native["edits"]
+            if (native["version"] != 4 or not source(native["master"], body["master"])
+                    or not 2 <= len(edits) == len(body["donors"]) <= 32
+                    or not all(edit["kind"] in ("picture", "audio") and source(edit["donor"], donor)
+                               for edit, donor in zip(edits, body["donors"], strict=True))):
+                raise ValueError
+            picture = native.get("picture")  # ProRes plans have no separate picture terms.
+            if picture is not None and (native.get("identity_policy") != "preserve_master"
+                                        or picture.get("container") != "QuickTime MOV" or not valid_picture_contract(picture)):
+                raise ValueError
+            return native
+        except (AttributeError, KeyError, ValueError, TypeError) as exc:
+            raise Refusal("cli_plan_schema", "The fix plan could not be reviewed. Run doctor with a compatible CLI build.") from exc
+
+    def save_plan(self, job, fields):
         body = encode(fields)
         plan_id = secrets.token_hex(16)
         now = time.time()
@@ -376,11 +761,13 @@ class Workflow:
             db.execute("INSERT INTO plans(id,body,digest,state,created) VALUES (?, ?, ?, 'pending', ?)",
                        (plan_id, body, digest(body), now))
             argv = [*self.command(), "approve", plan_id]
-            public = {"plan_id": plan_id, "state": "approval_required", "native": self.public_result(native),
-                      "approval_command": argv, "terminal_command": shell_command(argv),
+            public = {"plan_id": plan_id, "state": "approval_required", "native": self.public_result(fields["native"]),
+                      "approval_command": argv, "terminal_command": paste_command(argv),
                       "message": ("Run the command in your local terminal to review the plan and open system approval."
                                   if self.approval else
-                                  "Review the picture plan in a separate local terminal before applying it.")}
+                                  "Review the plan in a separate local terminal before applying it.")}
+            if "levels_note" in fields:
+                public["levels_note"] = fields["levels_note"]
             self.complete(db, job, public)
 
     def public_result(self, native):
@@ -408,7 +795,7 @@ class Workflow:
                    (encode(result), time.time(), job))
 
     def binary_digest(self):
-        with self.cli.open("rb") as file:
+        with self.checked_cli().open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
 
     def get_plan(self, db, plan_id, *, verify=False):
@@ -423,12 +810,22 @@ class Workflow:
             raise Refusal("plan_changed", "The saved plan changed. Create a fresh plan.")
         try:
             body = json.loads(row["body"])
-            types = {"master": str, "donor": str, "destination": str, "parent": list, "first": int, "end": int,
-                     "donor_first": int, "full_decode": bool, "native": dict, "cli": str, "cli_sha256": str}
+            types = {"master": str, "destination": str, "parent": list, "full_decode": bool,
+                     "native": dict, "cli": str, "cli_sha256": str}
+            if "donors" in body:
+                types["donors"] = list
+            else:
+                types.update(donor=str, first=int, end=int, donor_first=int)
+                if body["channels"] != "retain_all_master":
+                    raise ValueError
             if any(type(body[key]) is not kind for key, kind in types.items()):
                 raise ValueError
-            if body["channels"] != "retain_all_master" or not isinstance(body["native"]["plan_text"], str):
+            if not isinstance(body["native"]["plan_text"], str):
                 raise ValueError
+            if not isinstance(body.get("levels_note", ""), str):
+                raise ValueError
+            if "donors" in body:
+                self.multi_plan(body)
         except (KeyError, TypeError, ValueError) as exc:
             raise Refusal("plan_damaged", "The saved plan is damaged. Create a fresh plan.") from exc
         if body["cli"] != str(self.cli) or body["cli_sha256"] != self.binary_digest():
@@ -444,6 +841,17 @@ class Workflow:
         return {"plan_id": plan_id, "state": "revoked", "message": "The plan was revoked."}
 
     def approval_statement(self, row, body, stamp):
+        cli = body["cli"]
+        if len(cli) > 240 or any(unicodedata.category(char).startswith("C") for char in cli):
+            raise Refusal("approval_display", "Choose a shorter Hot/Splice path with visible characters for system approval.")
+        if "donors" in body:
+            self.multi_plan(body)
+            for name in [body["master"], *body["donors"], body["destination"]]:
+                if (len(name) > 240 or any(unicodedata.category(char).startswith("C") for char in name)
+                        or self.path(name, output=name == body["destination"]) != Path(name)):
+                    raise Refusal("approval_display", "Choose shorter workspace paths with visible characters for system approval.")
+            return encode({"purpose": "HotSplice multi-fix approval v1", "plan_id": row["id"],
+                           "state": str(self.state), "approved": stamp, "body": row["body"]})
         try:
             native = json.loads(body["native"]["plan_text"])
             if (native["pcm_copy"] != "master" or body["channels"] != "retain_all_master"
@@ -484,7 +892,16 @@ class Workflow:
             row, body = self.get_plan(db, plan_id)
             if row["state"] != "pending":
                 raise Refusal("approval_used", "This plan has already been approved or used. Create a fresh plan if needed.")
+        # Don't ask for a review of a plan that can no longer run.
+        for name in (body["master"], *body.get("donors", [body.get("donor")])):
+            self.path(name)
+        if identity(self.path(body["destination"], output=True).parent) != body["parent"]:
+            raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
+        show_metadata(json.loads(body["native"]["plan_text"]))
         if self.approval:
+            if "donors" in body:
+                self.show_multi_preview(body)
+                print(f"Output     {shown_path(Path(body['destination']).relative_to(self.root))}", flush=True)
             stamp = int(time.time())
             statement = self.approval_statement(row, body, stamp)
             try:
@@ -499,21 +916,98 @@ class Workflow:
             print("Approved for one apply.")
             return
         print(APPROVAL_LIMIT)
-        first, end, donor_first = (body[key] for key in ("first", "end", "donor_first"))
-        print(f"Master     {str(Path(body['master']).relative_to(self.root))!r}")
-        print(f"Donor      {str(Path(body['donor']).relative_to(self.root))!r}")
-        print(f"Picture    Master frames {first} to {end - 1}, donor frames {donor_first} to {donor_first + end - first - 1}")
-        for edit in body["native"]["result"].get("edits", []):
-            if "first_timecode" in edit and "last_timecode" in edit:
-                print(f"Timecode   {edit['first_timecode']} to {edit['last_timecode']} (inclusive)")
-        print("Audio      Keep all master channels")
-        print(f"Output     {str(Path(body['destination']).relative_to(self.root))!r}")
+        print(f"Workspace  {shown_path(self.root)}")
+        if "donors" in body:
+            self.show_multi_preview(body)
+        else:
+            first, end, donor_first = (body[key] for key in ("first", "end", "donor_first"))
+            print(f"Master     {shown_path(Path(body['master']).relative_to(self.root))}")
+            print(f"Donor      {shown_path(Path(body['donor']).relative_to(self.root))}")
+            print(f"Picture    Master frames {first} to {end - 1}, donor frames {donor_first} to {donor_first + end - first - 1}")
+            native = body["native"]["result"]
+            if native.get("version") == 3:
+                picture = native["picture"]
+                self.show_mov_format(picture)
+                if picture.get("max_content_light_level") or picture.get("max_frame_average_light_level"):
+                    print(f"HDR        MaxCLL {picture['max_content_light_level']} and MaxFALL "
+                          f"{picture['max_frame_average_light_level']} describe the old picture. The fix isn't measured.")
+            elif native.get("version") == 5:
+                picture = native["picture"]
+                encoding = f", CID {picture['cid']}, {picture['bit_depth']}-bit" if "cid" in picture else ""
+                encoding += " (MXF label says 12-bit)" if "container_bit_depth" in picture else ""
+                print(f"Format     {picture['codec']!r}, {picture['container']}{encoding}")
+                print("Identity   Preserve the master movie identity")
+                if picture.get("chroma") in ("RGB 4:4:4", "YCbCr 4:4:4"):
+                    print(f"Color      {picture['chroma']}")
+                if native.get("linked_files"):
+                    print(f"Sound      Linked files kept as they are: {len(native['linked_files'])}")
+                print("Support    Beta. Check the result in your editing system before delivery.")
+            for edit in native.get("edits", []):
+                if "first_timecode" in edit and "last_timecode" in edit:
+                    print(f"Timecode   {edit['first_timecode']} to {edit['last_timecode']} (inclusive)")
+            print("Audio      Keep all master channels")
+        print(f"Output     {shown_path(Path(body['destination']).relative_to(self.root))}")
+        print(f"CLI        {shown_path(body['cli'])}")
+        warning = body["native"]["result"].get("master_timecode_warning")
+        if warning:
+            print(f"Warning    {warning!r}")
         print("Verify     " + ("Every picture" if body["full_decode"] else "Patch and adjacent pictures"))
+        print("Verification shows what was copied. It can't show that the fix is right or that the file meets a delivery spec. "
+              "Approve only what you have reviewed yourself. Keep your original master and check the new file before delivery.")
+        if "levels_note" in body:
+            print("Levels     " + visible(body["levels_note"]))
         challenge = "APPROVE " + secrets.token_hex(3).upper()
-        if input(f"Type {challenge} to approve this plan. ") != challenge:
+        try:
+            answer = input(f"Type {challenge} to approve this plan. ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = None
+        if answer != challenge:
             raise Refusal("approval_declined", "The plan was left unapproved.")
         self.save_approval(plan_id, row["digest"], time.time(), None)
         print("Approved for one apply.")
+
+    @staticmethod
+    def show_mov_format(picture):
+        encoding = picture.get("pixel_format", picture["chroma"]) if picture["sample_entry"] == "CFHD" else f"CID {picture['cid']}"
+        label = f" (MOV label says {picture['container_bit_depth']}-bit)" if "container_bit_depth" in picture else ""
+        print(f"Format     {picture['codec']!r}, QuickTime MOV, {encoding}, {picture['bit_depth']}-bit{label}")
+        print("Identity   Preserve the master movie identity")
+        if picture.get("chroma") in ("RGB 4:4:4", "YCbCr 4:4:4"):
+            print(f"Color      {picture['chroma']}")
+        if picture["sample_entry"] == "CFHD":
+            print("Support    Beta. Check the result in your editing system before delivery.")
+
+    def show_multi_preview(self, body):
+        native = self.multi_plan(body)
+        picture = native.get("picture") or {}
+        if picture and any(edit["kind"] == "picture" for edit in native["edits"]):
+            self.show_mov_format(picture)
+        if any(edit["kind"] == "picture" for edit in native["edits"]) and picture.get("max_content_light_level"):
+            print(f"HDR        MaxCLL {picture['max_content_light_level']} and MaxFALL "
+                  f"{picture['max_frame_average_light_level']} describe the old picture. The fixes aren't measured.")
+
+        def display(name):
+            return shown_path(Path(name).relative_to(self.root), ascii_only=True)
+
+        print(f"Master     {display(body['master'])}")
+        for edit in native["edits"]:
+            print(f"Donor      {display(edit['donor']['path'])}")
+            if edit["kind"] == "picture":
+                first, end, donor = (edit[key] for key in ("first", "end", "donor_first"))
+                print(f"Picture    Master frames {first} to {end - 1}, donor frames {donor} to {donor + end - first - 1}")
+                if "first_timecode" in edit:
+                    print("Timecode   " + edit["first_timecode"] + (
+                        " to " + edit["last_timecode"] if "last_timecode" in edit else ""))
+            else:
+                for track in edit["tracks"]:
+                    first, end, donor = (track[key] for key in
+                                         ("first_sample", "end_sample_exclusive", "donor_first_sample"))
+                    print(f"PCM        Master track {track['master_track']}, samples {first} to {end - 1}, "
+                          f"donor samples {donor} to {donor + end - first - 1}")
+                    for route in track["routes"]:
+                        print(f"           Channel {route['master_channel']} from donor "
+                              f"track {route['donor_track']} channel {route['donor_channel']}")
 
     def save_approval(self, plan_id, reviewed_digest, stamp, receipt):
         with self.transaction() as db:
@@ -659,6 +1153,8 @@ class Workflow:
             raise Refusal("worker_lost", "The job is no longer active.")
 
     def worker(self, job):
+        # A client polling the database must not cost the user a long write and its approval.
+        self.patience = WORKER_STATE_PATIENCE
         with worker_lock(self.state / (handle(job, "job") + ".lock")) as acquired:
             if not acquired:
                 return
@@ -713,10 +1209,12 @@ class Workflow:
                     previous_progress, updated_at = progress, now
 
         if kind == "plan":
-            self.plan(job, watch, **body)
+            planner = self.plan_many if "fixes" in body else self.plan
+            planner(job, watch, **body)
             return
         self.path(body["master"])
-        self.path(body["donor"])
+        for donor in body["donors"] if "donors" in body else [body["donor"]]:
+            self.path(donor)
         target = self.path(body["destination"], output=kind == "apply")
         parent = body["parent"]
         if identity(target.parent) != parent:

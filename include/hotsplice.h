@@ -31,7 +31,9 @@ enum hotsplice_operation {
     HOTSPLICE_RESOLVE_TIMECODE = 7,
     HOTSPLICE_DESCRIBE = 8,
     HOTSPLICE_CHECK_DONOR = 9,
-    HOTSPLICE_SPLICE_AUDIO = 10
+    HOTSPLICE_SPLICE_AUDIO = 10,
+    HOTSPLICE_PLAN_MANY = 11,
+    HOTSPLICE_SPLICE_MANY = 12
 };
 
 enum hotsplice_flag {
@@ -41,7 +43,8 @@ enum hotsplice_flag {
     HOTSPLICE_AUDIO_SAMPLE_START = 8,
     HOTSPLICE_DRY_RUN = 16,
     HOTSPLICE_AUDIO_FADE = 32,
-    HOTSPLICE_PLAN_TEXT = 1u << 20 /* Apply from input JSON bytes instead of a path. */
+    HOTSPLICE_ACCEPT_LEVELS = 128, /* A person saw the levels_warning and wants this fix written as it is. */
+    HOTSPLICE_PLAN_TEXT = 1u << 20 /* Apply or plan-many from input JSON bytes instead of a path. */
 };
 
 enum hotsplice_phase {

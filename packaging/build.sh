@@ -35,7 +35,7 @@ if [[ "$target" == macos && -n ${HOT_SPLICE_MAC_APP_IDENTITY:-}${HOT_SPLICE_NOTA
     mac_sign=1
 fi
 
-work=$(mktemp -d "/tmp/hotsplice-build-${target}.XXXXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/hotsplice-build-${target}.XXXXXXXX")
 delivery=
 trap 'rm -rf -- "$work"; if [[ -n "$delivery" ]]; then rm -rf -- "$delivery"; fi' EXIT
 trap 'exit 1' HUP INT TERM
@@ -48,7 +48,7 @@ tar -xzf "$payload/licenses/source/hotsplice-source.tar.gz" -C "$source_dir" --s
 cd "$source_dir"
 printf '%s\n' "$revision" > "$payload/licenses/source/revision.txt"
 printf 'Hot/Splice %s (%s)\n' "$version" "$revision" > "$payload/hotsplice-package"
-cp LICENSE NOTICE THIRD_PARTY_LICENSES.md packaging/NOTICE.txt "$payload/licenses/"
+cp LICENSE NOTICE THIRD_PARTY_LICENSES.md "$payload/licenses/"
 cp packaging/INSTALL.md "$payload/licenses/README.md"
 cp third_party/libebur128/COPYING "$payload/licenses/libebur128-COPYING"
 cp third_party/libebur128/QUEUE-LICENSE "$payload/licenses/libebur128-QUEUE-LICENSE"
@@ -56,9 +56,11 @@ cp "$distfiles"/ffmpeg-9.0.2.tar.xz "$distfiles"/json-c-0.19.tar.gz "$payload/li
 distfiles="$payload/licenses/source"
 if [[ -f agent/hotsplice_agent.py ]]; then
     mkdir "$payload/agent"
-    cp agent/*.py "$payload/agent/"
+    cp agent/*.py agent/desktop_launch.sh "$payload/agent/"
     cp -R agent/formats agent/skills "$payload/agent/"
     cp docs/AGENT-SETUP.md docs/MANAGED-APPROVAL.md "$payload/licenses/"
+    mkdir "$payload/licenses/art"
+    cp docs/art/claude-approve-fix.png "$payload/licenses/art/"
     cp LICENSE "$payload/LICENSE"
 fi
 
@@ -76,8 +78,10 @@ if [[ $target == macos ]]; then
     cp packaging/agent "$payload/hotsplice-agent"
     export MACOSX_DEPLOYMENT_TARGET=13.0
     for arch in arm64 x86_64; do
+        # The Mach-O debug map otherwise records absolute paths to dependency object files.
         HOT_SPLICE_MAC_ARCH=$arch build_cli "$work/$arch" \
-            -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
+            -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,-S
         mv "$payload/licenses/ffmpeg-configure.txt" "$payload/licenses/ffmpeg-configure-$arch.txt"
     done
     lipo -create "$work/arm64/cli/hotsplice" "$work/x86_64/cli/hotsplice" -output "$payload/hotsplice"
@@ -112,7 +116,8 @@ if [[ $target == macos ]]; then
 </dict></plist>
 PLIST
     ln -s /Applications "$image/Applications"
-    cp packaging/NOTICE.txt LICENSE NOTICE "$image/"
+    cp LICENSE "$image/"
+    cp NOTICE "$image/NOTICE.txt"
     awk '/^## (Windows|Linux)$/ { skip=1; next } /^## / { skip=0 } !skip' \
         packaging/INSTALL.md > "$image/README.txt"
     name="Hotsplice-$version-macos-universal"
@@ -144,7 +149,8 @@ elif [[ $target == linux ]]; then
     mkdir "$work/$name"
     mv "$payload" "$work/$name/payload"
     install -m755 packaging/linux/install.sh "$work/$name/"
-    cp packaging/NOTICE.txt packaging/INSTALL.md LICENSE "$work/$name/"
+    cp packaging/INSTALL.md LICENSE "$work/$name/"
+    cp NOTICE "$work/$name/NOTICE.txt"
     mv "$work/$name/INSTALL.md" "$work/$name/README.md"
     artifact="$name.tar.gz"
     tar -czf "$work/$artifact" -C "$work" "$name"
@@ -163,7 +169,7 @@ else
             >> "$payload/licenses/toolchain-packages.txt"
     done
     {
-        cat packaging/NOTICE.txt
+        cat NOTICE
         printf '\n'
         cat LICENSE
     } > "$work/installer-license.txt"

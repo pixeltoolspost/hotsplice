@@ -174,6 +174,13 @@ std::vector<Attribute> attributes(Handle handle) {
         if (end==std::string::npos || end==start)
             throw std::runtime_error("invalid extended attribute name list");
         auto name=names.substr(start,end-start);
+#ifdef __APPLE__
+        // macOS sets this on new files itself and lets no program copy or remove it.
+        if (name=="com.apple.provenance") {
+            start=end+1;
+            continue;
+        }
+#endif
         ssize_t count=read_attribute(fd,name.c_str(),nullptr,0);
         system_ok(count>=0,"size extended attribute "+name);
         std::vector<uint8_t> value(size_t(count),0);

@@ -104,3 +104,91 @@ for name, original in (
     shutil.copyfile(original, patch)
     check_splice(original, patch, 1, 1, work / f"{name}-patched.mov")
     print(f"PASS {name} splice: exact picture, PCM and timecode packets", flush=True)
+
+
+# Resolve rounds sound up to the next movie clock tick and the movie duration down.
+def durations(data):
+    fields = {}
+    for name, movie_offset in ((b"mvhd", 16), (b"tkhd", 20), (b"elst", 8)):
+        at = data.find(b"moov")
+        while (at := data.find(name, at + 1)) >= 0:
+            assert data[at + 4] == 0
+            fields.setdefault(name.decode(), []).append(at + 4 + movie_offset)
+    return fields
+
+
+def with_duration(name, source, positions, value):
+    data = bytearray(source)
+    for position in positions:
+        struct.pack_into(">I", data, position, value)
+    path = work / name
+    path.write_bytes(data)
+    return path
+
+
+def refusal(*args):
+    result = subprocess.run([str(arg) for arg in (binary, *args)], capture_output=True, timeout=30)
+    assert result.returncode and not result.stdout, result
+    return result.stderr.decode()
+
+
+def headers(path):
+    data = path.read_bytes()
+    boxes = []
+    for name, field in (("mvhd", 16), ("tkhd", 20), ("elst", 8)):
+        for at in durations(data)[name]:
+            start = at - field - 8
+            boxes.append(data[start:start + struct.unpack_from(">I", data, start)[0]])
+    return boxes
+
+
+encoded = work / "rounding-encoded.mov"
+run("ffmpeg", "-n", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001,trim=end_frame=60",
+    "-f", "lavfi", "-i", "anoisesrc=r=48000:c=white:seed=4:d=3,aformat=channel_layouts=stereo,atrim=end_sample=96097",
+    "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s24le",
+    "-timecode", "01:00:00;00", "-movie_timescale", "24000", encoded)
+source = encoded.read_bytes()
+fields = durations(source)
+assert len(fields["tkhd"]) == len(fields["elst"]) == 3 and len(fields["mvhd"]) == 1, fields
+read = lambda position: struct.unpack_from(">I", source, position)[0]
+assert [read(at) for at in fields["tkhd"]] == [48048, 48049, 48048], [read(at) for at in fields["tkhd"]]
+rounded = with_duration("rounded.mov", source, fields["mvhd"], 48048)
+rounded_donor = work / "rounded-donor.mov"
+shutil.copyfile(rounded, rounded_donor)
+for first in (0, 30, 57):
+    check_splice(rounded, rounded_donor, first, 3, work / f"rounded-{first}.mov")
+    assert headers(work / f"rounded-{first}.mov") == headers(rounded)
+
+noise = work / "rounded-sound.wav"
+run("ffmpeg", "-n", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+    "anoisesrc=r=48000:c=pink:seed=9:d=3,aformat=channel_layouts=stereo,atrim=end_sample=97", "-c:a", "pcm_s24le", noise)
+sound_fixed = work / "rounded-sound.mov"
+run(binary, "-i", rounded, "-audio", noise, "-map-a", "1.1-2=1.1-2", "-at-sample", "96000", sound_fixed)
+pcm = lambda path: run("ffmpeg", "-nostdin", "-v", "error", "-ignore_editlist", "1", "-i", path,
+                       "-map", "0:a:0", "-c", "copy", "-f", "s24le", "-")
+assert len(pcm(rounded)) == 96097 * 6
+assert pcm(sound_fixed) == pcm(rounded)[:96000 * 6] + noise.read_bytes()[-97 * 6:]
+assert headers(sound_fixed) == headers(rounded)
+for stream in ("v:0", "d:0"):
+    assert packet_hashes(sound_fixed, stream) == packet_hashes(rounded, stream)
+print("PASS sound rounded up by one movie tick: exact picture, last PCM sample and duration headers", flush=True)
+
+base = rounded.read_bytes()
+for index, name in enumerate(("picture", "sound", "timecode")):
+    late = 48050 if name == "sound" else 48049
+    path = with_duration(f"late-{name}.mov", base, (fields["tkhd"][index], fields["elst"][index]), late)
+    reason = f"The {name} track runs past the end of the movie. Export the movie again so its tracks end together."
+    assert refusal("describe", path).strip() == f"hotsplice: {reason}"
+    repair = ("-i", path, "-patch", rounded_donor, "-at", "0", work / "never-written.mov")
+    assert refusal(*repair).strip() == f"hotsplice: Hot/Splice can't use this master. {reason}"
+    assert not (work / "never-written.mov").exists()
+short = with_duration("short-sound.mov", base, (fields["tkhd"][1], fields["elst"][1]), 48047)
+assert "The track header duration differs from its sample timing" in refusal("describe", short)
+flags = bytearray(base)
+flags[fields["tkhd"][0] - 17] |= 8
+flagged = work / "aspect-flag.mov"
+flagged.write_bytes(flags)
+assert "Reason: unsupported track header. In your editing app, export" in refusal("describe", flagged)
+assert "can't use this master. Reason: unsupported track header. In your editing app, export" in refusal(
+    "-i", flagged, "-patch", rounded_donor, "-at", "0", work / "never-written.mov")
+print("PASS later tracks, inconsistent sound and unsupported header flags refused with the reason", flush=True)

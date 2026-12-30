@@ -2,7 +2,7 @@
 
 For independent delivery checks, see [MOV conformance checks](QC-CONFORMANCE.md).
 
-Hot/Splice writes a new file and checks it before it gets its final name. Hot/Splice copies the compressed frames using the movie's own list of where they're stored. It then uses FFmpeg to read the result back and compare it with the source files.
+Hot/Splice writes a new file and checks it before it gets its final name. It copies the compressed frames using the movie's own list of where they're stored, then reads the result back with FFmpeg and compares it with your files.
 
 | Check | Default seam decode | Full decode |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ If verification fails during apply, the new file does not get its final name. A 
 `tests/verifier.py` builds a scratch copy of the engine with deliberate writer faults, such as a fix placed one frame late, a dropped fix, swapped sound channels or a wrong sound offset. Every wrong movie must be refused. It also changes each index and header byte of finished movies, along with samples of the media, and requires `verify` to refuse every copy.
 
 ```sh
-python3 tests/verifier.py /path/to/hotsplice /path/to/new-test-directory --deps /path/to/dependencies
+python3 tests/verifier.py /path/to/hotsplice /path/to/new-test-directory --deps /path/to/dependencies/prefix
 ```
 
 ## DNx MOV

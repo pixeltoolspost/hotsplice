@@ -120,7 +120,7 @@ Once the range looks right, write and verify a new file.
 hotsplice apply patch.json reviewed.mov && hotsplice verify --full-decode patch.json reviewed.mov
 ```
 
-`FIRST` is included, `END` is excluded, and `DONOR_FIRST` is the first donor frame. All three are numeric frame indices. When the master has a matching clock, the plan can include labels for the affected range. Redirect plain `plan` output to a new file or save the [JSON envelope's plan text](LIBRARY.md#json-results). Keep the canonical text intact. For Windows PowerShell, see the [plan command in the quick start](QUICK-START.md#review-a-picture-plan-by-hand).
+`FIRST` is included, `END` is excluded, and `DONOR_FIRST` is the first donor frame. All three are numeric frame indices. When the master has a matching clock, the plan can include labels for the affected range. Redirect plain `plan` output to a new file or save the [JSON envelope's plan text](LIBRARY.md#json-results). Keep the canonical text intact. Plans and fix lists can be UTF-8, or UTF-16 with a byte order mark, which is how Windows PowerShell 5.1 saves them. On Windows, a redirected plan has its accented letters written as `\u` codes.
 
 `apply` writes and checks a new movie. `verify` checks an existing movie without changing it. Either command accepts `--full-decode` before the two paths.
 
@@ -128,7 +128,9 @@ If the levels of a picture fix look wrong, `splice`, `splice-many` and `apply` s
 
 ## Several fixes to one master
 
-Save a JSON array of 2 to 32 edits as `repairs.json`. Resolve relative paths from the directory where you run Hot/Splice. The master is supplied once on the command line.
+New to fix lists? [This guide](FIX-LISTS.md) builds one from a page of QC notes. This section is the full reference.
+
+Save a JSON array of 2 to 32 edits as `repairs.json`. Relative paths start from the folder where you run Hot/Splice. You name the master once, on the command line.
 
 ```json
 [
@@ -138,7 +140,7 @@ Save a JSON array of 2 to 32 edits as `repairs.json`. Resolve relative paths fro
 ]
 ```
 
-Picture positions accept zero-based displayed frame indices or [editor positions](SHORTHAND.md) on the corresponding file's clock. `end` is exclusive. PCM indices count zero-based sample frames. Use `at_sample` for an exact PCM start or `at` to place it from a picture position. Use `map` with the same destination=source syntax as `-map-a`. Each PCM fix is a hard cut. Select separately qualified picture and PCM profiles as described in [Formats](FORMATS.md). Repair ranges can touch. Two picture fixes cannot share a frame, and two PCM fixes cannot target the same channel at the same sample. PCM fixes can cover the same time on different channels.
+Picture positions accept zero-based displayed frame indices or [editor positions](SHORTHAND.md) on the corresponding file's clock. `end` is exclusive. PCM indices count zero-based sample frames. Use `at_sample` for an exact PCM start or `at` to place it from a picture position. Use `map` with the same destination=source syntax as `-map-a`. Each PCM fix is a hard cut. Every fix has to be in a [supported format](FORMATS.md). Repair ranges can touch. Two picture fixes cannot share a frame, and two PCM fixes cannot target the same channel at the same sample. PCM fixes can cover the same time on different channels.
 
 ```sh
 hotsplice splice-many --dry-run master.mov repairs.json corrected.mov
@@ -151,7 +153,7 @@ Use `splice-many master.mov repairs.json corrected.mov` to validate and apply a 
 
 ## Batch
 
-Save this as `fixes.json` in the practice folder. Relative paths are resolved from the current working directory and all four field values are strings.
+A batch puts one picture fix into each of several masters, or makes several versions of one. Save this as `batch.json` in the folder with your files. It uses the files from the [quick start](QUICK-START.md#try-it-without-your-own-footage). Relative paths start from the folder you're in, and all four values need quotes.
 
 ```json
 [
@@ -161,7 +163,7 @@ Save this as `fixes.json` in the practice folder. Relative paths are resolved fr
 ```
 
 ```sh
-hotsplice --json batch fixes.json
+hotsplice --json batch batch.json
 ```
 
 Jobs run in order. The first failure stops the batch and leaves previously published movies available. Hot/Splice tells you which job failed and how many finished before it. In JSON, `failed_index` counts from zero.

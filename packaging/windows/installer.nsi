@@ -29,7 +29,7 @@ Function .onInit
 ready:
 FunctionEnd
 
-LicenseText "GNU General Public License v3"
+LicenseText "Read this notice and the GNU General Public License v3 before you install." "Next >"
 LicenseData "${LICENSE_FILE}"
 Page license
 Page instfiles

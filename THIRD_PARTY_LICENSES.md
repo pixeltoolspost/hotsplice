@@ -4,11 +4,19 @@ The Hot/Splice source is licensed under [GPL-3.0-only](LICENSE). The combined ex
 
 | Component | Configuration and license |
 |---|---|
-| FFmpeg 9.0.2, libavformat, libavcodec and libavutil | **LGPL-3.0-or-later**. The pinned build enables version 3 and disables GPL, nonfree and automatic external libraries. It selects the native MOV demuxer and ProRes and 24-bit PCM decoders. |
+| FFmpeg 9.0.2, libavformat, libavcodec and libavutil | **LGPL-3.0-or-later**. The pinned build enables version 3 and disables GPL, nonfree and automatic external libraries. It selects the native MOV and MXF demuxers and ProRes, DNxHD/DNxHR, CineForm and 24-bit PCM decoders. |
 | json-c 0.19 | **MIT**. The pinned build supplies the JSON parser and writer. |
 | libebur128 1.2.6 | **MIT**. The bundled source measures gated loudness and true peak. Its portable queue header carries the **BSD-3-Clause** notice. [Upstream source](https://github.com/jiixyj/libebur128/releases/tag/v1.2.6) |
 | Linux glibc and GNU compiler runtimes | The static Linux target also incorporates parts of the system C library and compiler runtimes. Keep the distribution's notices and applicable source or relink materials. GNU runtime portions covered by the GCC Runtime Library Exception retain its terms. |
 | Windows MinGW-w64 and GNU compiler runtimes | The static Windows target incorporates toolchain runtime objects and imports Windows system DLLs. Keep the toolchain component notices for a redistributed build. |
+
+The CineForm packet validator uses the reduced FFmpeg table-18 codebook
+in [cfhd_vlc.hpp](src/codecs/cfhd_vlc.hpp) and the FFmpeg encoder quantization
+tables in [cfhd_quantizers.hpp](src/codecs/cfhd_quantizers.hpp), both under LGPL-2.1-or-later. The
+GoPro CineForm SDK is available under Apache-2.0 or MIT. Hot/Splice
+incorporates no SDK code or binaries. GoPro and CineForm are trademarks
+of GoPro, Inc. Their use identifies the codec and implies no affiliation.
+[GoPro CineForm SDK](https://github.com/gopro/cineform-sdk)
 
 ## Compatibility and distribution
 

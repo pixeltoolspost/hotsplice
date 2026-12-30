@@ -36,4 +36,92 @@ for wrapper in wav bwf rf64; do
   ffmpeg -n -nostdin -v error -f lavfi -i 'aevalsrc=-0.125|0.25:s=48000' -t 0.002 \
     -c:a pcm_s24le "${opts[@]}" "$wrapper-donor.wav"
 done
+# DNx seeds cover both families, paired fields, RGB and the extended row index.
+# The shaped track-count cases use the same caption track as the ProRes seeds.
+dnx_movie() {
+  local name=$1 pattern=$2 frames=$3
+  shift 3
+  ffmpeg -n -nostdin -v error -filter_threads 2 -f lavfi -i "$pattern=s=${raster:-1920x1080}:r=${rate:-24}" -i caption.srt \
+    -map 0:v -map 1:s -vf "${dnx_filter:-setsar=1}" -frames:v "$frames" -c:v dnxhd \
+    -pix_fmt "${pixels:-yuv422p}" -threads:v 2 -c:s mov_text -movie_timescale "${rate:-24}" \
+    -use_editlist 0 -write_tmcd 0 "$@" "$name"
+}
+dnx_movie dnxhd-master.mov testsrc2 6 -b:v 36M
+dnx_movie dnxhd-donor.mov smptehdbars 2 -b:v 36M
+dnx_movie dnxhr-master.mov testsrc2 6 -profile:v dnxhr_lb
+dnx_movie dnxhr-donor.mov smptehdbars 2 -profile:v dnxhr_lb
+raster=3840x2160 dnx_movie dnxhr-uhd-master.mov testsrc2 6 -profile:v dnxhr_lb
+raster=3840x2160 dnx_movie dnxhr-uhd-donor.mov smptehdbars 2 -profile:v dnxhr_lb
+rate=25 dnx_filter=setsar=1,setfield=tff dnx_movie dnxhd-fields-master.mov testsrc2 6 -b:v 120M -flags +ildct
+rate=25 dnx_filter=setsar=1,setfield=tff dnx_movie dnxhd-fields-donor.mov smptehdbars 2 -b:v 120M -flags +ildct
+pixels=gbrp10le dnx_movie dnxhr-rgb-master.mov testsrc2 6 -profile:v dnxhr_444
+pixels=gbrp10le dnx_movie dnxhr-rgb-donor.mov smptehdbars 2 -profile:v dnxhr_444
+raster=720x486 dnx_movie dnxhr-sd-master.mov testsrc2 6 -profile:v dnxhr_lb
+raster=720x486 dnx_movie dnxhr-sd-donor.mov smptehdbars 2 -profile:v dnxhr_lb
+raster=8192x4320 dnx_movie dnxhr-8k-master.mov testsrc2 6 -profile:v dnxhr_lb
+raster=8192x4320 dnx_movie dnxhr-8k-donor.mov smptehdbars 2 -profile:v dnxhr_lb
+for role in master donor; do
+  pattern=testsrc2 frames=6
+  if [[ $role == donor ]]; then pattern=smptehdbars frames=2; fi
+  pixels=yuv422p10le dnx_movie "dnxhr-12bit-$role.mov" "$pattern" "$frames" -profile:v dnxhr_hqx
+  dnx_movie "dnxhr-resolve-$role.mov" "$pattern" "$frames" -profile:v dnxhr_hq
+  pixels=yuv444p10le raster=720x576 dnx_filter=setsar=64/45 \
+    dnx_movie "dnxhr-adaptive-$role.mov" "$pattern" "$frames" -profile:v dnxhr_444
+  dnx_filter=setsar=1,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc \
+    dnx_movie "dnxhr-wide-$role.mov" "$pattern" "$frames" -profile:v dnxhr_hq -movflags +write_colr
+done
+# Generated 12-bit HQX, 8-bit HQ under the 12-bit label Resolve writes, and BT.2020 coding units.
+python3 - dnxhr-{12bit,resolve,wide}-{master,donor}.mov <<'PY'
+import struct
+import sys
+
+for name in sys.argv[1:]:
+    with open(name, "rb") as stream:
+        data = bytearray(stream.read())
+    at = data.index(b"ADHR0001") + 16
+    if "wide" in name:
+        struct.pack_into(">H", data, at+6, 1)
+        color = data.index(b"colrnclc") + 8
+        struct.pack_into(">HHH", data, color, 9, 16, 9)
+        unit = data.find(bytes.fromhex("000002800301"))
+        count = 0
+        while unit >= 0:
+            data[unit+0x2c] |= 2
+            count += 1
+            unit = data.find(bytes.fromhex("000002800301"), unit+917504)
+        assert count == (2 if "donor" in name else 6)
+        with open(name, "wb") as stream:
+            stream.write(data)
+        continue
+    struct.pack_into(">I", data, at, 3)
+    if "12bit" in name:
+        unit = data.find(bytes.fromhex("000002800301"))
+        count = 0
+        while unit >= 0:
+            assert data[unit+0x21] == 0x58
+            data[unit+0x21] = 0x78
+            count += 1
+            unit = data.find(bytes.fromhex("000002800301"), unit+917504)
+        assert count == (2 if "donor" in name else 6)
+    else:
+        entry = data.index(b"AVdh") - 4
+        label = b"Avid DNxHR HQ 12-bit"
+        data[entry+50:entry+82] = bytes([len(label)]) + label.ljust(31, b"\0")
+    with open(name, "wb") as stream:
+        stream.write(data)
+PY
+# The CineForm seeds exercise all three native layouts in the same mutator.
+cineform_movie() {
+  local name=$1 pattern=$2 frames=$3 pixels=$4 quality=$5
+  ffmpeg -n -nostdin -v error -f lavfi -i "$pattern=s=1280x720:r=24" -i caption.srt \
+    -map 0:v -map 1:s -vf setsar=1 -frames:v "$frames" -c:v cfhd -quality "$quality" \
+    -pix_fmt "$pixels" -threads:v 2 -c:s mov_text -movie_timescale 24 \
+    -use_editlist 0 -write_tmcd 0 "$name"
+}
+cineform_movie cfyuv-master.mov testsrc2 6 yuv422p10le 0
+cineform_movie cfyuv-donor.mov smptehdbars 2 yuv422p10le 0
+cineform_movie cfrgb-master.mov testsrc 6 gbrp12le 5
+cineform_movie cfrgb-donor.mov smptehdbars 2 gbrp12le 5
+cineform_movie cfrgba-master.mov testsrc 6 gbrap12le 12
+cineform_movie cfrgba-donor.mov smptehdbars 2 gbrap12le 12
 rm caption.srt

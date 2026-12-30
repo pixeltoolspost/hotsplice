@@ -17,7 +17,7 @@ It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm (beta, pi
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 ![For macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-lightgrey)
 
-[Download](#download) · [Your first fix](#your-first-fix) · [Common tasks](#common-tasks) · [Supported files](#supported-files) · [Questions](#questions) · [Command line](#command-line) · [AI agents and MCP](#ai-agents-and-mcp) · [Report a bug](#support)
+[Download](#download) · [All guides](docs/README.md) · [Your first fix](#your-first-fix) · [Common tasks](#common-tasks) · [Supported files](#supported-files) · [Questions](#questions) · [Command line](#command-line) · [AI agents and MCP](#ai-agents-and-mcp) · [Report a bug](#support)
 
 ## Why I made it
 
@@ -25,16 +25,14 @@ Post production has become hard enough. I'm Jason Bowdach, and I designed Hot/Sp
 
 ## Download
 
-> 0.10.0 is releasing today. Until it is up, the download links below go to 0.9.0, which handles ProRes only.
-
 | System | File | To start |
 | --- | --- | --- |
-| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0) | Drag Hot/Splice to Applications, then open it |
-| Windows, 64-bit | [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0) | Extract the whole ZIP, then double-click `Guided.cmd` |
-| Linux, Intel or AMD | [x86_64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0) | Extract it and run `./payload/hotsplice` in that folder |
-| Linux, ARM64 | [ARM64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0) | Extract it and run `./payload/hotsplice` in that folder |
+| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-macos-universal.dmg) | Drag Hot/Splice to Applications, then open it |
+| Windows, 64-bit | [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-windows-x64.zip) | Extract the whole ZIP, then double-click `Guided.cmd` |
+| Linux, Intel or AMD | [x86_64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-linux-x86_64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+| Linux, ARM64 | [ARM64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/hotsplice-0.10.0-linux-arm64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
 
-Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/tag/v0.9.0).
+The [install guide](docs/INSTALL.md) has every step, including how to update and uninstall. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.0/SHA256SUMS).
 
 **New in 0.10.0:** several fixes in one run, DNxHD and DNxHR masters, CineForm and MXF betas, and HDR10 picture fixes. See the [changelog](CHANGELOG.md). If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
 
@@ -57,6 +55,8 @@ It can also replace part of a PCM mix or stem and leave the picture intact. (PCM
 Hot/Splice runs in Terminal and asks you for one thing at a time. Developers also get a command-line tool and a C library.
 
 ## Your first fix
+
+**New here?** [Follow the tutorial](docs/FIRST-FIX.md). It comes with a small practice master and shows what you should see at each step.
 
 Say the lower third at `01:00:03:00` says "Jonh."
 
@@ -108,7 +108,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 | **CineForm** MOV (new, beta) | Progressive files written by FFmpeg, from SD to 8K in the [listed sizes](docs/FORMATS.md#cineform-mov-beta). Write both files with the same version of FFmpeg. | Not yet |
 | **MXF** (new, beta) | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within the [tested limits](docs/MXF.md) | PCM in OP1a |
 
-HDR10 picture fixes work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
+[HDR10 picture fixes](docs/HDR10.md) work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
 
 - **Your master** must be self-contained, with one constant-rate picture track. To place a fix by timecode, it also needs a timecode track linked to its picture. Drop-frame is fine.
 - **A picture fix** must match the master's codec, profile, frame size, frame rate and color settings. Some DNxHD types are still refused, so run `hotsplice check-donor` first.
@@ -125,7 +125,6 @@ HDR10 picture fixes work in ProRes and DNxHR MOVs. The fix needs the same HDR va
 - Changing the length of the master. A fix replaces the same number of frames.
 - Replacing compressed audio such as AAC.
 - Several fixes at once in an MXF master or in guided mode.
-- A signed Windows build.
 
 The [roadmap](ROADMAP.md) lists what we plan to add. Plans can change.
 
@@ -156,7 +155,7 @@ No. The sound, timecode and other supported tracks come from the master.
 [Make a plan](docs/USER-GUIDE.md#check-the-inputs-and-range). You tell Hot/Splice how many extra frames sit before the fix, and it uses only the ones you want.
 
 **I have several fixes in one master.**<br>
-Put them in one list. Hot/Splice checks them all, then writes one new master. Guided mode takes one fix at a time, so this is a [command](docs/COMMON-TASKS.md#put-several-fixes-in-one-new-master).
+Put them in one list. Hot/Splice checks them all, then writes one new master. Guided mode takes one fix at a time, so this is a command. [Fix lists](docs/FIX-LISTS.md) shows how to write one from a page of QC notes.
 
 **Does it work with DNx files from my editing app?**<br>
 Most DaVinci Resolve exports work. We tested every DNxHR type and most DNxHD types from Resolve 21.2.2 on a Mac, and the [formats page](docs/FORMATS.md#files-from-editing-apps) lists the ones it refuses. Exports from Media Composer are untested.
@@ -190,11 +189,11 @@ The second command writes and verifies `corrected.mov` as soon as you run it. It
 | Recheck a finished file | `hotsplice verify --full-decode plan.json new.mov` |
 | Make up to 32 fixes (MOV) | `hotsplice splice-many master.mov fixes.json new.mov` |
 
-To try it without your own footage, use the [quick start](docs/QUICK-START.md). The [CLI reference](docs/CLI.md) has every command and option, and [Shorthand](docs/SHORTHAND.md) covers keypad timecode and In and Out marks. Scripts can read results with `--json`, and the [C library](docs/LIBRARY.md) uses the same engine.
+To try it without your own footage, use the [practice files](docs/FIRST-FIX.md). The [CLI reference](docs/CLI.md) has every command and option, and [Shorthand](docs/SHORTHAND.md) covers keypad timecode and In and Out marks. Scripts can read results with `--json`, and the [C library](docs/LIBRARY.md) uses the same engine.
 
 ## AI agents and MCP
 
-**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0, which is releasing today. New to Claude? [Follow the step-by-step guide](docs/AGENT-SETUP.md#new-to-claude-start-here).
+**Use Hot/Splice with Claude.** Install Hot/Splice and Python 3.11 or later. Put your master and your fix in one folder, open a terminal there and run `hotsplice-agent setup --clients desktop`. For Claude Code, use `claude` in place of `desktop`. Type the confirmation it shows, then ask Claude to fix your master. Nothing is written until you approve the plan yourself in your terminal. These steps need version 0.10.0 or later. New to Claude? [Follow the step-by-step guide](docs/AGENT-SETUP.md#new-to-claude-start-here).
 
 An agent can prepare a fix, but you approve it yourself in your own terminal. Through MCP it can prepare one picture fix, or a list of 2 to 32 picture and PCM fixes. Picture fixes work on MOV and MXF masters. Lists are for MOV masters. For a single sound fix, use the command line yourself.
 
@@ -231,7 +230,7 @@ hotsplice
 
 The last command starts guided mode. The `PATH` line lasts for that Terminal window. In a new one, go back to the `hotsplice` folder and run that line again.
 
-The [install guide](docs/INSTALL.md#macos) explains each step and has source build steps for [Linux](docs/INSTALL.md#linux) and [Windows x64](docs/INSTALL.md#windows-x64).
+The [install guide](docs/INSTALL.md#macos) explains each step and has source build steps for [Linux](docs/INSTALL.md#linux-build) and [Windows x64](docs/INSTALL.md#windows-x64).
 
 ## Support
 
@@ -243,8 +242,10 @@ You don't have to write code to help. Tell us about a master Hot/Splice refused,
 
 ## Reference
 
-- **Start:** [Overview](docs/OVERVIEW.md) · [Quick start](docs/QUICK-START.md) · [Install](docs/INSTALL.md) · [User guide](docs/USER-GUIDE.md) · [Common tasks](docs/COMMON-TASKS.md) · [Examples](docs/EXAMPLES.md)
-- **Files:** [Formats](docs/FORMATS.md) · [Match your export](docs/MATCH-YOUR-EXPORT.md) · [MXF](docs/MXF.md) · [Limits](docs/LIMITS.md) · [Verification](docs/VERIFICATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+[All guides, by what you want to do](docs/README.md)
+
+- **Start:** [Install](docs/INSTALL.md) · [First fix](docs/FIRST-FIX.md) · [Common tasks](docs/COMMON-TASKS.md) · [Fix lists](docs/FIX-LISTS.md) · [User guide](docs/USER-GUIDE.md) · [Examples](docs/EXAMPLES.md) · [Overview](docs/OVERVIEW.md) · [Quick start](docs/QUICK-START.md)
+- **Files:** [Formats](docs/FORMATS.md) · [Match your export](docs/MATCH-YOUR-EXPORT.md) · [MXF](docs/MXF.md) · [HDR10](docs/HDR10.md) · [Limits](docs/LIMITS.md) · [Verification](docs/VERIFICATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 - **Commands and agents:** [CLI](docs/CLI.md) · [Shorthand](docs/SHORTHAND.md) · [Agent setup](docs/AGENT-SETUP.md) · [Library](docs/LIBRARY.md)
 - **Project:** [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 

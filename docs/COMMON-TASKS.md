@@ -1,6 +1,6 @@
 # Common tasks
 
-Find the job you have, export the fix, and put it into a new copy of the master. Your original stays as it is.
+Find the job you have, export the fix, and put it into a new copy of the master. Your original stays as it is. If this is your first time, [practice on a sample master](FIRST-FIX.md).
 
 **Picture:** [Fix a typo in a title](#fix-a-typo-in-a-title) · [Add a graphic you forgot](#add-a-graphic-you-forgot) · [Replace an offline or glitched shot](#replace-an-offline-or-glitched-shot)
 
@@ -41,7 +41,7 @@ hotsplice -i master.mov -patch title.mov -at 01:00:04:00 title-fixed.mov
 
 ## Add a graphic you forgot
 
-**You need:** the master, and `graphic.mov`, an export of the finished shot with the graphic turned on. Hot/Splice replaces whole frames. It does not lay a graphic over the old picture, so export the full picture and not the graphic alone.
+**You need:** the master, and `graphic.mov`, an export of the finished shot with the graphic turned on. Hot/Splice™ replaces whole frames and can't lay a graphic over the old picture, so export the full picture with the graphic in it.
 
 **Guided answers:** the same six as [fixing a title](#fix-a-typo-in-a-title), with `graphic.mov` and the timecode where your export starts.
 
@@ -72,7 +72,7 @@ hotsplice plan master.mov shot.mov 144 156 6 > shot-plan.json
 hotsplice apply shot-plan.json shot-trimmed.mov
 ```
 
-The three numbers are the first master frame, the frame after the last one, and the first frame to use from your export. The `>` replaces an existing `shot-plan.json` without asking.
+The three numbers are the first master frame, the frame after the last one, and the first frame to use from your export. The practice `shot.mov` has no extra frames, so use `0` as the last number to try this with it. The `>` replaces an existing `shot-plan.json` without asking.
 
 **Check it:** play from a few frames before the shot to a few frames after it. Look for a repeated or missing frame at each join.
 
@@ -132,17 +132,7 @@ If the replacement is shorter than the master's audio, the old sound stays after
 
 **You need:** a MOV master, and an export for each fix. You can mix picture and sound, up to 32 fixes. Each fix is the same kind of export as in the tasks above. An MXF master takes one fix at a time.
 
-**1. Write the list.** In a plain text editor, save this as `fixes.json` in the folder with your files. This one fixes a one-second title, a half-second shot and one second of dialogue.
-
-```json
-[
-  {"kind": "picture", "donor": "title.mov", "first": "01:00:04:00", "end": "01:00:05:00", "donor_first": 0},
-  {"kind": "picture", "donor": "shot.mov", "first": "01:00:06:00", "end": "01:00:06:12", "donor_first": 0},
-  {"kind": "audio", "donor": "dialogue.wav", "at": "01:00:03:00", "donor_first": 0, "samples": 48000, "map": "1.1=1.1"}
-]
-```
-
-`donor` is the file with the fix. `first` is the first frame to replace. `end` is the frame *after* the last one. If your export has extra frames at the head, put that number in `donor_first`. For sound, `samples` is the length, and 48000 is one second at 48 kHz. `map` names the channels, the same way as in [one line or one channel](#replace-one-line-or-one-channel).
+**1. Write the list.** Save it as `fixes.json` in the folder with your files. [Fix lists](FIX-LISTS.md#2-write-the-list) has an example to copy and explains every word in it.
 
 **2. Preview it.** Nothing is written.
 
@@ -158,7 +148,7 @@ hotsplice splice-many master.mov fixes.json all-fixed.mov
 
 If one fix doesn't match, Hot/Splice tells you which one and writes nothing. Two picture fixes can't share a frame. Two sound fixes can't share the same channel at the same moment. Sound fixes in a list start and end with a hard cut.
 
-**Check it:** go through your list and check both joins of every fix. To save a plan and verify the movie again later, see [several fixes to one master](CLI.md#several-fixes-to-one-master).
+**Check it:** go through your list and check both joins of every fix.
 
 ## What to export
 
@@ -252,13 +242,12 @@ A refusal means no new movie was written. Your master and fix are unchanged. Run
 | What it's about | What to do |
 | --- | --- |
 | Frame rate, frame size, codec or color differs | Run `describe` on the master, then export the fix again with [matching settings](#what-to-export). |
-| The levels look wrong | Export again at the [master's data levels](MATCH-YOUR-EXPORT.md#data-levels), or accept the change if you meant it. |
 | The fix runs past the end of the master | Check the start timecode. If it is right, export a shorter fix. |
 | The timecode was refused | Confirm it with [`timecode`](#find-the-frame-or-timecode), or use a frame number. |
 | The audio format differs | Export the sound again with the master's sample rate and bit depth. |
-| The levels of the fix look wrong | Export the fix at the master's data levels. See [match your export](MATCH-YOUR-EXPORT.md). If you meant to change them, add `--accept-levels`. |
+| The levels of the fix look wrong | Export the fix at the [master's data levels](MATCH-YOUR-EXPORT.md#data-levels). If you meant to change them, add `--accept-levels`. |
 | The file is an MP4, MKV, H.264 or HEVC | These aren't supported yet. See the [roadmap](../ROADMAP.md). |
 | The new name is already in use | Choose another name. |
 | The drive can't take the new file | On a Mac, save to an APFS drive with room for a full copy of the movie. |
 
-More answers are in [troubleshooting](TROUBLESHOOTING.md). If you think the fix should have worked, [report it](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) and include the exact message. GitHub issues are public, so leave out client footage, names and file paths.
+[Troubleshooting](TROUBLESHOOTING.md) is sorted by the exact message. If you think the fix should have worked, [report it](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) and include the exact message. GitHub issues are public, so leave out client footage, names and file paths.

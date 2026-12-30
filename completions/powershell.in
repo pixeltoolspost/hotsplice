@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 Register-ArgumentCompleter -Native -CommandName '@MEDIA_PATCH_CLI_NAME@','@MEDIA_PATCH_CLI_NAME@.exe' -ScriptBlock {
     param([string]$wordToComplete, $commandAst, $cursorPosition)
-    $arguments = @('help', 'inspect', 'describe', 'check-donor', 'timecode', 'plan', 'splice', 'audio', 'apply', 'verify', 'batch',
+    $arguments = @('help', 'about', 'inspect', 'describe', 'desc', 'check-donor', 'check', 'timecode', 'tc', 'plan', 'plan-many',
+                   'splice', 'splice-many', 'patch', 'overwrite', 'drop-in', 'audio', 'punch-in', 'apply', 'verify', 'batch',
                    '-i', '-patch', '-audio', '-at', '-at-sample', '-from-sample', '-samples', '-map-a',
-                   '--fade', '--help', '--verbose', '--json', '--progress', '--dry-run', '--full-decode', '--slate-offset')
+                   '--in', '--mark-in', '--record-in', '--out', '--mark-out', '--record-out', '--duration', '--dur',
+                   '--source-in', '--donor-in', '--track', '--at', '--map', '--expect-codec', '--expect-rate', '--expect-raster',
+                   '--fade', '--help', '--version', '--verbose', '--json', '--progress', '--dry-run', '--full-decode', '--accept-levels', '--slate-offset')
     foreach ($argument in $arguments) {
         if ($argument.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase)) {
             [System.Management.Automation.CompletionResult]::new($argument, $argument, 'ParameterValue', $argument)

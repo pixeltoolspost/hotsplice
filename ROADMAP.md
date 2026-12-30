@@ -24,7 +24,6 @@ See [supported files](docs/FORMATS.md), [current limits](docs/LIMITS.md) and the
 - **H.264 and H.265 (HEVC).** These only cut cleanly at certain frames. Hot/Splice will show you the nearest ones.
 - **Wider CineForm.** More frame sizes, frame rates and exports from other apps.
 - **More MXF.** XDCAM, AVC-Intra and other broadcast types.
-- **A signed Windows build.**
 - **Built-in bug report.** For now, report bugs through [GitHub Issues](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) or email [jason@pixeltoolspost.com](mailto:jason@pixeltoolspost.com).
 
 ## Later

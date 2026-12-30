@@ -78,6 +78,7 @@ PcmFormat read_format(const Bytes& b,bool big_endian) {
         require(b.size()==16 || (b.size()==18 && !word(16)),"The WAVE format has unsupported extension data.");
         if (channels==1) pcm.labels={"C"};
         if (channels==2) pcm.labels={"L","R"};
+        pcm.inferred_layout=!pcm.labels.empty();
     }
     require(tag==1 || (tag==3 && bits==32),"Export the audio as integer PCM or 32-bit float PCM.");
     pcm.floating=tag==3;

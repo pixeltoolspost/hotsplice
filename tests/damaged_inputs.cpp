@@ -2,7 +2,7 @@
 // Damage valid movies, plans and batch lists, then run every library operation on them.
 //
 //   damaged_inputs FIXTURES WORK [--seed N] [--random N] [--only CASE] [--match TEXT]
-//                  [--part I/N] [--skip-systematic]
+//                  [--part I/N] [--skip-systematic] [--dnx-only]
 //
 // Case numbers are stable for a seed and fixture set, so --only repeats one case. A crash or a
 // hang leaves that case's inputs in WORK. Other failures copy them to WORK/failure-CASE.
@@ -90,7 +90,7 @@ size_t child_offset(const std::string& type) {
     if (type=="stsd" || type=="dref") return 8;
     for (const char* name:{"moov","trak","mdia","minf","stbl","dinf","edts","udta","tref","gmhd"})
         if (type==name) return 0;
-    if (type=="apch" || type=="ap4h") return 78;
+    if (type=="apch" || type=="ap4h" || type=="CFHD") return 78;
     if (type=="in24") return 44;
     if (type=="lpcm") return 64;
     return SIZE_MAX;
@@ -233,8 +233,12 @@ Result execute(uint32_t operation,const std::function<void(hotsplice_request_v1&
     last_message=copy.message;
     if (status==HOTSPLICE_INTERNAL_ERROR) throw std::runtime_error("internal error: "+copy.message);
     if (status!=HOTSPLICE_OK && copy.message.empty()) throw std::runtime_error("refusal without a reason");
-    // Every path here is ASCII, so any other byte came from the damaged file.
-    for (const auto& text:{copy.message,copy.json})
+    // Every path here is ASCII, so any other byte came from the damaged file. Hot/Splice's own line breaks come
+    // before one of these labels.
+    std::string plain=copy.message;
+    for (const char* label:{"\nYour master: ","\nYour fix: ","\nTo fix it: ","\nExport settings: ","\nTechnical detail: "})
+        if (const auto at=plain.find(label); at!=std::string::npos) plain.erase(at,1);
+    for (const auto& text:{plain,copy.json})
         if (std::any_of(text.begin(),text.end(),[](unsigned char c) { return c<32 || c>126; }))
             throw std::runtime_error("damaged bytes reached a message or JSON");
     return copy;
@@ -264,7 +268,7 @@ uint64_t peak_memory() {
 #endif
 }
 
-struct Options { uint64_t seed=1,random=20000,only=UINT64_MAX,part=0,parts=1; std::string match{}; bool systematic=true; } options;
+struct Options { uint64_t seed=1,random=20000,only=UINT64_MAX,part=0,parts=1; std::string match{}; bool systematic=true,dnx_only=false; } options;
 
 // Run one case and record how it ended. Return without running when --only names another case.
 void run(const std::string& kind,const std::string& name,const std::function<int()>& work) {
@@ -822,6 +826,7 @@ int main(int argc,char** argv) {
                     throw std::runtime_error("use --part I/N with I below N");
             }
             else if (arg=="--skip-systematic") options.systematic=false;
+            else if (arg=="--dnx-only") options.dnx_only=true;
             else throw std::runtime_error("unknown option "+arg);
         }
         fs::create_directories(argv[2]);
@@ -829,8 +834,14 @@ int main(int argc,char** argv) {
         if (!fs::is_empty(".")) throw std::runtime_error("the work directory must be empty");
         std::signal(SIGALRM,[](int) { die("no result within the time limit"); });
         patch::quiet_cli_diagnostics();
-        for (const char* set:{"hq","alpha","surround","lpcm","interlaced"}) run_set(fixtures,set);
-        run_wave_donors(fixtures);
+        if (!options.dnx_only) {
+            for (const char* set:{"hq","alpha","surround","lpcm","interlaced"}) run_set(fixtures,set);
+            run_wave_donors(fixtures);
+        }
+        // Append new fixture sets to keep the existing case numbers stable.
+        for (const char* set:{"dnxhd","dnxhr","dnxhr-uhd","dnxhd-fields","dnxhr-rgb","dnxhr-sd","dnxhr-8k",
+                             "dnxhr-12bit","dnxhr-resolve","dnxhr-adaptive","dnxhr-wide",
+                             "cfyuv","cfrgb","cfrgba"}) run_set(fixtures,set);
         for (const auto& [name,count]:outcomes)
             std::printf("%-18s %llu\n",name.c_str(),static_cast<unsigned long long>(count));
         std::printf("%llu cases, %llu failures, peak memory %llu MiB\n",static_cast<unsigned long long>(cases_run),

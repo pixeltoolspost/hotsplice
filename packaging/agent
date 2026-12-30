@@ -1,21 +1,72 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
-set -eu
+set -efu
 
 entry=$0
 if [ -L "$entry" ]; then
-    entry=$(readlink "$entry")
+    entry=$(/usr/bin/readlink "$entry")
 fi
-dir=$(CDPATH='' cd -- "$(dirname -- "$entry")" && pwd)
+dir=$(CDPATH='' cd -- "$(/usr/bin/dirname -- "$entry")" && pwd -P)
 if [ ! -f "$dir/agent/hotsplice_agent.py" ]; then
     printf '%s\n' 'Agent setup is unavailable in this build.' >&2
     exit 1
 fi
+
+workspace_path() {
+    root=.
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --root) shift; [ "$#" -gt 0 ] || return 1; root=$1 ;;
+            --root=*) root=${1#--root=} ;;
+            --) break ;;
+        esac
+        shift
+    done
+    CDPATH='' cd -- "$root" && pwd -P
+}
+workspace=$(workspace_path "$@") || exit 1
+
+external_python() {
+    candidate=$1
+    for hop in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+        case "$candidate" in "${workspace%/}"/*) return 1 ;; esac
+        parent=$(CDPATH='' cd -- "${candidate%/*}/" 2>/dev/null && pwd -P) || return 1
+        directory=$parent
+        while :; do
+            [ "$directory" -ef "$workspace" ] && return 1
+            [ "$directory" = / ] && break
+            directory=${directory%/*}
+            directory=${directory:-/}
+        done
+        candidate=${parent%/}/${candidate##*/}
+        if [ ! -L "$candidate" ]; then
+            [ -f "$candidate" ] && [ -x "$candidate" ] || return 1
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+        link=$(/usr/bin/readlink "$candidate") || return 1
+        case "$link" in
+            /*) candidate=$link ;;
+            *) candidate=$parent/$link ;;
+        esac
+    done
+    return 1
+}
+
+IFS=:
 for interpreter in python3 python3.15 python3.14 python3.13 python3.12 python3.11; do
-    if command -v "$interpreter" >/dev/null &&
-       "$interpreter" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
-        exec "$interpreter" "$dir/agent/hotsplice_agent.py" --hotsplice "$dir/hotsplice" "$@"
-    fi
+    for folder in ${PATH-}; do
+        case "$folder" in /*) ;; *) continue ;; esac
+        # Without Apple's developer tools, this Python only opens a window offering to install them.
+        if [ "$folder" = /usr/bin ] && [ -x /usr/bin/xcode-select ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+            continue
+        fi
+        python=$(external_python "$folder/$interpreter") || continue
+        if "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            unset IFS
+            exec "$python" -I "$dir/agent/hotsplice_agent.py" --hotsplice "$dir/hotsplice" "$@"
+        fi
+    done
 done
-printf '%s\n' 'Install Python 3.11 or newer, then rerun hotsplice-agent setup from your media folder.' >&2
+printf '%s\n' 'Install Python 3.11 or later from python.org, outside your media folder. Then open a new terminal window and try again.' >&2
 exit 1

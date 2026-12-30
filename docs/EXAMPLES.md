@@ -4,7 +4,7 @@ The picture examples start with a finished MOV master in a [supported format](FO
 
 The same commands work on an [MXF master](MXF.md) (beta), one fix at a time.
 
-Each repair below writes a new movie and leaves `master.mov` alone. For a picture fix, the compressed pictures outside the fix come from the master, along with its sound, timecode and other supported tracks. The numbers below are example positions counted from the first displayed picture, which is frame 0.
+Each repair below writes a new movie and leaves `master.mov` alone. For a picture fix, the compressed pictures outside the fix come from the master, along with its sound, timecode and other supported tracks. The numbers below are examples. The first picture is frame 0.
 
 ## Add a graphic you left off
 
@@ -34,7 +34,7 @@ QC catches a bad frame at 122. Re-render just that frame as a one-frame MOV call
 hotsplice -i master.mov -patch frame.mov -at 122 glitch-fixed.mov
 ```
 
-Only frame 122 changes. Hot/Splice checks the fix and its neighbors.
+Only frame 122 changes. Hot/Splice™ checks the fix and its neighbors.
 
 ## Replace a shot that rendered offline
 
@@ -74,7 +74,7 @@ Export the new picture-only title cards as `version-title.mov`. In this example 
 hotsplice -i master.mov -patch version-title.mov -at 0 client-version.mov
 ```
 
-The original version stays on disk, and the new version keeps its sound. This example changes the cards only. Any translated audio or separate captions need their own workflow.
+You keep the original version, and the new one has the same sound. This changes the cards only. Translated audio and separate captions are their own jobs.
 
 ## Update an end card or slate
 
@@ -92,7 +92,7 @@ After any fix, watch the joins and run your usual delivery checks. If your expor
 
 ### Replace part of a dialogue stem
 
-QC catches a line that needs a new mix. Export the fixed section as a mono PCM WAVE named `dialogue.wav`, at the same sample rate and bit depth as the master. In this example the section starts one second into a 48 kHz master. The fix goes into channel 1 of the master's first audio track.
+QC catches a line that needs a new mix. Export the fixed section as a mono PCM WAV named `dialogue.wav`, at the same sample rate and bit depth as the master. In this example the section starts one second into a 48 kHz master. The fix goes into channel 1 of the master's first audio track.
 
 ```sh
 hotsplice -i master.mov -audio dialogue.wav -map-a 1.1=1.1 -at-sample 48000 dialogue-fixed.mov
@@ -102,7 +102,7 @@ The picture, timecode, other channels and the dialogue outside that range stay t
 
 ### Replace a section of the stereo mix
 
-Export the corrected stereo section as `stereo-mix.wav`, with matching PCM settings. This example uses master timecode to put the fix at `01:00:03:00`. The master needs a linked clock that covers that point. The map sends both channels of the fix to both channels of the master's first audio track.
+Export the corrected stereo section as `stereo-mix.wav`, with matching PCM settings. This example uses master timecode to put the fix at `01:00:03:00`. The master needs a timecode track that covers that point. The map sends both channels of the fix to both channels of the master's first audio track.
 
 ```sh
 hotsplice -i master.mov -audio stereo-mix.wav -map-a 1.1-2=1.1-2 -at 01:00:03:00 mix-fixed.mov

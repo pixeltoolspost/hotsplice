@@ -18,7 +18,8 @@ struct OperationError {
 };
 
 Bytes enroll();
-Bytes sign(std::string_view statement, std::string_view details, std::span<const std::uint8_t> enrollment);
+Bytes sign(std::string_view statement, std::string_view details, bool multiple,
+           std::span<const std::uint8_t> enrollment);
 bool verify(std::string_view statement, std::span<const std::uint8_t> enrollment,
             std::span<const std::uint8_t> receipt);
 }

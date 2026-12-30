@@ -2,9 +2,11 @@
 #pragma once
 #include "hotsplice.h"
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace patch {
 enum class Verification { SeamDecode, FullDecode };
@@ -19,15 +21,34 @@ struct Failure : std::runtime_error {
 struct PreviewBinding {
     std::string snapshot;
     bool matched=false;
+    std::string levels_warning; // shown in the preview
+    std::string accepted_levels; // the same text after a person accepted it
 };
 
-int execute_guided(const hotsplice_request_v1* request,hotsplice_result_v1* result,PreviewBinding& binding);
+struct EditorRange {
+    std::string_view in,out,duration,source_in;
+};
+
+struct EditorOptions {
+    EditorRange range;
+    std::string_view codec,rate,raster;
+    bool expects_picture() const { return !codec.empty() || !rate.empty() || !raster.empty(); }
+    bool alias=false,picture_track=false;
+    // The exact levels warning a person accepted in the terminal. A different warning stops again.
+    std::string accepted_levels;
+    std::function<void(const std::string&)> echo;
+    std::function<void(const std::string&)> advisory;
+};
+
+int execute_cli(const hotsplice_request_v1* request,hotsplice_result_v1* result,
+                PreviewBinding* binding,const EditorOptions& editor);
 
 struct Callbacks {
     const hotsplice_request_v1& request;
     uint64_t job_index=0,job_count=1;
     mutable uint32_t last_update=0;
     PreviewBinding* binding=nullptr;
+    const EditorOptions* editor=nullptr;
     void check() const;
     void phase(hotsplice_phase phase) const;
     bool has_details() const;
@@ -48,14 +69,19 @@ struct TimecodePosition {
 struct Position {
     uint64_t frame{};
     std::optional<TimecodePosition> timecode;
+    std::string_view editor;
 };
+
+Position parse_position(std::string_view text,bool editor);
 
 Report inspect(const std::string& input,bool include_identity,const Callbacks& callbacks);
 Report check_donor(const std::string& master,const std::string& donor,const Callbacks& callbacks);
-Report resolve_timecode(const std::string& input,TimecodePosition position,int64_t slate_offset,
+Report resolve_timecode(const std::string& input,Position position,int64_t slate_offset,
                         const Callbacks& callbacks);
-std::string plan(const std::string& master,const std::string& donor,
+Report plan(const std::string& master,const std::string& donor,
                  uint64_t first,uint64_t end,uint64_t donor_first,const Callbacks& callbacks);
+Report plan_many(const std::string& master,const std::string& fixes,bool fixes_are_text,
+                 const char* output,Verification verification,const Callbacks& callbacks);
 Report apply(const std::string& plan,const std::string& output,Verification verification,
              const Callbacks& callbacks,bool plan_is_text=false);
 Report splice(const std::string& master,const std::string& donor,std::optional<Position> position,

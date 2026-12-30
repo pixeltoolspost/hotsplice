@@ -81,13 +81,14 @@ void require_desktop() {
 
 using Window = std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)>;
 
-Window review(const std::wstring& details, bool enrollment) {
+Window review(const std::wstring& details, bool enrollment, bool multiple=false) {
     Window owner(CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"Hot/Splice approval", WS_POPUP | WS_CAPTION,
         CW_USEDEFAULT, CW_USEDEFAULT, 360, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr), DestroyWindow);
     if (!owner) fail();
     ShowWindow(owner.get(), SW_SHOWNORMAL);
-    const int result = MessageBoxW(owner.get(), details.c_str(), enrollment ? L"Set up Hot/Splice approval" :
-        L"Review Hot/Splice picture fix", MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONINFORMATION);
+    const auto title=enrollment ? L"Set up Hot/Splice approval" :
+        (multiple ? L"Review all Hot/Splice fixes" : L"Review Hot/Splice picture fix");
+    const int result = MessageBoxW(owner.get(),details.c_str(),title,MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONINFORMATION);
     if (result == IDCANCEL) throw OperationError{declined};
     if (result != IDOK) fail();
     return owner;
@@ -245,10 +246,11 @@ Bytes enroll() {
     return result;
 }
 
-Bytes sign(std::string_view statement, std::string_view details, std::span<const std::uint8_t> enrollment) {
+Bytes sign(std::string_view statement, std::string_view details, bool multiple,
+           std::span<const std::uint8_t> enrollment) {
     require_desktop();
     if (enrollment.size() < 65 || enrollment.size() > 1088) fail();
-    const auto owner = review(wide(details), false);
+    const auto owner = review(wide(details),false,multiple);
     auto json = client_json("webauthn.get", sha256(view(statement)));
     auto client = client_data(json);
     const auto id = enrollment.subspan(64);

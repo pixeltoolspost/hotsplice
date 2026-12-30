@@ -2,13 +2,21 @@
 _hotsplice_complete() {
     local current="${COMP_WORDS[COMP_CWORD]}" command="${COMP_WORDS[1]-}" choices word count=0
     COMPREPLY=()
-    if [[ $COMP_CWORD == 1 || $current == -* ]]; then
+    if [[ $COMP_CWORD == 1 || $current == -* || ($COMP_CWORD == 2 && $command == help) ]]; then
         case "$command" in
-            describe|inspect|check-donor|plan) choices='--json --verbose --help' ;;
-            timecode) choices='--slate-offset --json --verbose --help' ;;
+            describe|desc) choices='--expect-codec --expect-rate --expect-raster --json --verbose --help' ;;
+            plan-many) choices='--json --verbose --help' ;;
+            help) choices='inspect describe check-donor timecode plan plan-many splice splice-many audio apply verify batch about shorthand' ;;
+            about|--version) choices='--json' ;;
+            plan) choices='--in --mark-in --record-in --out --mark-out --record-out --duration --dur --source-in --donor-in --track --json --verbose --help' ;;
+            splice|patch|overwrite|drop-in) choices='-i -patch -at --at --in --mark-in --record-in --out --mark-out --record-out --duration --dur --source-in --donor-in --track --dry-run --full-decode --accept-levels --json --progress --verbose --help' ;;
+            audio|punch-in) choices='-i -audio -at --at -at-sample -from-sample -samples -map-a --map --fade --dry-run --full-decode --json --progress --verbose --help' ;;
+            inspect|check-donor|check) choices='--json --verbose --help' ;;
+            timecode|tc) choices='--slate-offset --json --verbose --help' ;;
             verify) choices='--full-decode --json --progress --verbose --help' ;;
-            apply|batch) choices='--dry-run --full-decode --json --progress --verbose --help' ;;
-            *) choices='help inspect describe check-donor timecode plan splice audio apply verify batch -i -patch -audio -at -at-sample -from-sample -samples -map-a --fade --dry-run --full-decode --json --progress --verbose --help' ;;
+            apply|splice-many) choices='--dry-run --full-decode --accept-levels --json --progress --verbose --help' ;;
+            batch) choices='--dry-run --full-decode --json --progress --verbose --help' ;;
+            *) choices='help about inspect describe desc check-donor check timecode tc plan plan-many splice splice-many patch overwrite drop-in audio punch-in apply verify batch --in --mark-in --record-in --out --mark-out --record-out --duration --dur --source-in --donor-in --track --at --map -i -patch -audio -at -at-sample -from-sample -samples -map-a --fade --dry-run --full-decode --accept-levels --json --progress --verbose --version --help' ;;
         esac
         while IFS= read -r word; do COMPREPLY[count++]="$word"; done < <(compgen -W "$choices" -- "$current")
     fi

@@ -181,7 +181,7 @@ co = find_from_end(master,b"stco")
 call(binary,"inspect",modified("outside-media",master,co+12,b"\xff"*4),fails="chunk outside mdat")
 colr = find_from_end(donor,b"colrnclc")
 incompatible = modified("incompatible-color",donor,colr+9)
-call(binary,"plan",master,incompatible,72,96,0,fails="incompatible ProRes")
+call(binary,"plan",master,incompatible,72,96,0,fails="Set the color primaries to Rec.")
 for first,end,start in ((72,72,0),(72,241,0),(72,97,0),(72,96,1)):
     call(binary,"plan",master,donor,first,end,start,fails="invalid half-open range")
 call(binary,"plan",master,master,72,96,0,fails="alias")
@@ -248,6 +248,36 @@ if not full_decode:
     missing.unlink()
     clean()
 print(f"PASS {verification} native-plane rejection at {native_indices} after packet equality and completed copy")
+
+
+def attribute_env(on_master=None, on_output=None):
+    values = {"PATCH_TEST_MASTER_ATTRIBUTE":on_master,"PATCH_TEST_OUTPUT_ATTRIBUTE":on_output}
+    return fault_env("attributes",PATCH_TEST_ATTRIBUTE_MASTER=str(master),
+                     **{name:value for name,value in values.items() if value})
+
+
+provenance = "com.apple.provenance"
+for on_master, on_output in ((None,f"{provenance}=output"),(f"{provenance}=master",None),
+                             (f"{provenance}=master",f"{provenance}=output")):
+    env = attribute_env(on_master,on_output)
+    call(binary,"apply",p,missing,env=env)
+    call(binary,"verify",p,missing,env=env)
+    assert hashes(missing) == o
+    missing.unlink()
+    clean()
+for name in (f"{provenance}.other","com.apple.provenanc","com.apple.quarantine","com.example.note"):
+    call(binary,"apply",p,missing,env=attribute_env(on_output=f"{name}=output"),
+         fails=f"The output has an extra file attribute: {name}")
+    assert not missing.exists()
+    clean()
+    for values in ((None,f"{name}=output"),(f"{name}=master",None),(f"{name}=master",f"{name}=output")):
+        call(binary,"verify",p,out,env=attribute_env(*values),fails="A file attribute differs from the master")
+plain = subprocess.run([str(binary),"apply",*option,p,missing],capture_output=True,text=True,timeout=120,
+                       env=attribute_env(on_output="com.example.note=output"))
+assert plain.returncode and "Reason: The output has an extra file attribute: com.example.note. Check" in plain.stderr, plain
+assert not missing.exists()
+clean()
+print("PASS the macOS provenance attribute may differ, and every other attribute must match")
 call(binary,"apply",p,missing,env=fault_env("short"))
 call(binary,"verify",p,missing)
 missing.unlink()
