@@ -16,8 +16,8 @@ Get the file for your computer from the [release page](https://github.com/pixelt
 | --- | --- | --- |
 | Mac | `hotsplice-0.10.1-macos-universal.dmg` | macOS 13 or later |
 | Windows | `hotsplice-0.10.1-windows-x64.zip` | 64-bit Windows 10 or later |
-| Linux, Intel or AMD | `hotsplice-0.10.1-linux-x86_64.tar.gz` | glibc 2.38 or later, such as Ubuntu 24.04 |
-| Linux, ARM64 | `hotsplice-0.10.1-linux-arm64.tar.gz` | glibc 2.38 or later, such as Ubuntu 24.04 |
+| Linux, Intel or AMD | `hotsplice-0.10.1-linux-x86_64.tar.gz` | glibc 2.38 and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04 |
+| Linux, ARM64 | `hotsplice-0.10.1-linux-arm64.tar.gz` | glibc 2.38 and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04 |
 
 Hot/Splice™ doesn't need FFmpeg or any other program to make a fix. The optional AI tools need Python 3.11 or later.
 
@@ -148,7 +148,7 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 | `no file was verified` | The download and `SHA256SUMS` aren't in the same folder, or the file was renamed. Move them together and use the original name. |
 | Mac: **Drag Hot/Splice into Applications, open that copy, and try again** | You opened the app from the DMG. Drag it to Applications and open it from there. |
 | Mac or Linux: **Move the existing …** | A different program or an older copy already uses that name. Move the file it names, then try again. |
-| Linux: `version 'GLIBC_2.38' not found` | Your system is older than the build supports. Use a newer release, such as Ubuntu 24.04, or [build from source](#build-from-source). |
+| Linux: `version 'GLIBC_2.38'` or `'GLIBCXX_3.4.32' not found` | Your system is older than the build supports. Use a newer release, such as Ubuntu 24.04, or [build from source](#build-from-source). |
 | Linux: **Uninstall the previous copy** | Run the uninstall command above, then `sh install.sh` again. |
 | Windows: `Guided.cmd` closes or can't find `hotsplice.exe` | Extract the whole ZIP first. Running it from inside the ZIP doesn't work. |
 

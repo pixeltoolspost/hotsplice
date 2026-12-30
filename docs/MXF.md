@@ -1,5 +1,7 @@
 # MXF masters
 
+> **Known issue in 0.10.0:** if an MXF master's timecode tracks disagree, or stop before the picture does, a fix placed by timecode can land on the wrong frame and still pass the check. Until 0.10.1, give MXF positions as frame numbers and watch the start and end of the fix. Separately, in a batch file, list `at` only once per job.
+
 Hot/Splice™ can replace pictures or PCM sound in a finished MXF master and write a new MXF. MXF support is in beta, so we've listed what we tested and what we haven't.
 
 ## What works
