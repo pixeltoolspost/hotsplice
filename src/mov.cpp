@@ -523,9 +523,12 @@ void check_cineform_description(Track& track) {
     track.picture.height=track.height;
     bool terminator=false; // Older QuickTime writers end the entry with four zero bytes.
     track.video_extensions=atoms(b,86,b.size(),0,&terminator,false);
-    allow(track.video_extensions," fiel pasp colr gama clap ");
+    allow(track.video_extensions," fiel pasp colr gama clap almo ");
     for (const auto& atom:track.video_extensions) {
         require(!atom.extended_size,"Unsupported extended CineForm sample-entry atom.");
+        // How the picture was multiplied by its alpha: straight, or premultiplied with white or black.
+        if (atom.type=="almo")
+            require(atom.data.size()==4 && u32(atom.data,0)>=0x100 && u32(atom.data,0)<=0x102,"Invalid CineForm alpha mode.");
         if (atom.type=="gama") require(atom.data.size()==4 && u32(atom.data,0),"Invalid CineForm gama extension.");
         if (atom.type=="clap") check_clap(atom.data,track.width,track.height);
         if (atom.type=="fiel")

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Fixed timecode being refused in MXF files from DaVinci Resolve above 30 fps, and at any frame rate when the file crosses midnight. Resolve writes the timecode stamps beside its pictures in its own way. Hot/Splice now reads them, and still refuses timecode when they could also mean another frame.
-- CineForm MOVs from DaVinci Resolve, Adobe After Effects and Media Encoder, and the GoPro CineForm codec now take picture fixes. Before, only files written by FFmpeg did. [Formats](docs/FORMATS.md#cineform-mov) lists what was tested. Current versions of Resolve and Premiere Pro haven't been tested yet.
+- CineForm MOVs from DaVinci Resolve, Adobe After Effects and Media Encoder, and the GoPro CineForm codec now take picture fixes. Before, only files written by FFmpeg did. [Formats](docs/FORMATS.md#cineform-mov) lists what was tested. A current version of Premiere Pro hasn't been tested yet.
 - CineForm now works at more frame sizes and at any constant frame rate, with any `nclc` color tag.
 - Older QuickTime layouts from Resolve and Adobe apps are now read.
 - Fixed OP-Atom MXF files from Avid Media Composer being refused as damaged when Avid pads the end of the picture data.

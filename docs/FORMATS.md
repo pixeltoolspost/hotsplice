@@ -141,14 +141,15 @@ These writers were tested with real files:
 
 | Writer | Tested |
 | --- | --- |
-| DaVinci Resolve | HD exports from 2015, 10-bit YUV and 16-bit RGB, 23.976 fps |
-| Adobe After Effects and Media Encoder | HD RGBA exports from 2015 to 2018, 23.976 fps |
+| DaVinci Resolve 21.2.2 | HD, 1998 × 1080, UHD and DCI 4K exports, 10-bit YUV and 16-bit RGB, 23.976, 25 and 29.97 fps. HD at all five quality settings. RGB with alpha in HD and UHD |
+| DaVinci Resolve in 2015 | HD exports, 10-bit YUV and 16-bit RGB, 23.976 and 24 fps |
+| Adobe After Effects and Media Encoder | HD RGBA exports from 2015 to 2018, 23.976 and 25 fps |
 | GoPro CineForm codec for QuickTime | HD 10-bit files, 23.976 and 29.97 drop-frame |
 | CineForm HD (2013 QuickTime files) | HD 10-bit files, 23.976 fps |
 | FFmpeg 9.0.2 | SD to 8K, 13 quality settings, 23.976 to 120 fps |
 
 GoPro's open-source encoder, which these apps are built on, was also tested at six quality settings and other
-frame sizes. CineForm from a current version of Resolve or Premiere Pro hasn't been tested yet.
+frame sizes. CineForm from a current version of Premiere Pro hasn't been tested yet.
 
 Interlaced, 3D and protected CineForm, and CineForm in AVI or MXF, are refused. So are sound fixes in a CineForm
 master. See [verification](VERIFICATION.md#cineform-mov) for details.

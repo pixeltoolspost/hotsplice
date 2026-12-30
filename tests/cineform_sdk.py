@@ -19,6 +19,9 @@ UNITY = struct.pack(">9I", 65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000)
 RAW = {"v210": ("v210", "yuv422p10le"), "rg48": ("rawvideo", "rgb48le"), "b64a": ("rawvideo", "rgba64be")}
 
 
+ALPHA = struct.pack(">I4sI", 12, b"almo", 0x102)  # Resolve states how it multiplied the picture by its alpha
+
+
 def packets(form, size, quality=4, flags=0, fix=False, frames=None):
     """GoPro encoder output. The noise level changes per frame, so the encoder changes its quantizers too."""
     frames = frames or (FIX_FRAMES if fix else FRAMES)
@@ -55,7 +58,7 @@ def full(kind, *parts):
 
 
 def movie(name, coded, size, form, app="resolve", rate=(24000, 1001), sound=True, clock=3600 * 24, nclc=(1, 1, 1),
-          padding=1, timecode=None, chapter=0, stray=False):
+          padding=1, timecode=None, chapter=0, stray=False, alpha=b""):
     """app selects the boxes that Resolve ("resolve") or Adobe ("adobe") put around the pictures."""
     resolve = app == "resolve"
     width, height = map(int, size.split("x"))
@@ -78,7 +81,7 @@ def movie(name, coded, size, form, app="resolve", rate=(24000, 1001), sound=True
     text = bytes([len(label)]) + label + (leftover if resolve else bytes(31))[:31 - len(label)]
     entry = (bytes(6) + b"\0\1" + (bytes(12) if resolve else b"\0\1\0\1appl" + struct.pack(">I", 0)) +
              (bytes(4) if resolve else struct.pack(">I", 0x3FF)) + struct.pack(">HHIIIH", width, height, 72 << 16, 72 << 16, 0, resolve) +
-             text + struct.pack(">Hh", 32 if form == "b64a" else 24, -1) + box("colr", b"nclc", struct.pack(">3H", *nclc)) +
+             text + struct.pack(">Hh", 32 if form == "b64a" else 24, -1) + alpha + box("colr", b"nclc", struct.pack(">3H", *nclc)) +
              box("fiel", b"\1\0") + box("pasp", struct.pack(">II", 1, 1) if resolve else struct.pack(">II", width, width)) + bytes(4))
     ids = {"vide": 1, "tmcd": 2, "soun": 3}
 
@@ -167,6 +170,7 @@ def writers():
     for form in RAW:
         for app in ("resolve", "adobe"):
             repair(f"{app}-{form}", form, "960x544", app)
+    repair("resolve-alpha", "b64a", "960x544", alpha=ALPHA)
 
 
 def sizes():
@@ -265,6 +269,8 @@ def refusals():
         "no curve": (curved, fix, "color settings stored inside"),
         "another quality": (master, make("other-quality", packets(form, size, 5, fix=True), clock=0), "quality differs"),
         "another writer's entry": (master, make("other-app", patch, app="adobe"), ""),
+        "another alpha mode": (make("alpha", good, alpha=ALPHA), make("alpha-fix", patch, alpha=ALPHA[:-1] + b"\0", clock=0), ""),
+        "no alpha mode": (make("alpha-master", good, alpha=ALPHA), fix, ""),
         "another color tag": (master, make("other-color", patch, nclc=(9, 16, 9), clock=0), "Your fix: color primaries Rec.2020"),
     }
     for name, (left, right, why) in mismatches.items():
@@ -275,6 +281,8 @@ def refusals():
     cli(BINARY, "inspect", make("mixed", [curve(good[0], 1), *good[1:]]), refuses="change between stored frames")
 
     for name, options, why in (
+        ("an unknown alpha mode", {"alpha": ALPHA[:-1] + b"\3"}, "alpha mode"),
+        ("a long alpha mode", {"alpha": b"\0\0\0\x10" + ALPHA[4:] + bytes(4)}, "alpha mode"),
         ("a sample outside the media", {"stray": True}, "mdat"),
         ("a chapter track", {"app": "adobe", "chapter": 9}, "chap"),
         ("a clock at another rate", {"app": "adobe", "timecode": (0, 2500, 125)}, "timecode"),
