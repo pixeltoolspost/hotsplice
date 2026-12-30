@@ -185,8 +185,13 @@ bool has_picture_timecode(const Movie& movie) {
     return movie.linked_timecode && matches_picture_clock(movie.tracks[Video],movie.tracks[Timecode]);
 }
 
+// The start stored in the file. Enough to describe the movie, not to place or label a frame.
+bool has_start_timecode(const Movie& movie) {
+    return movie.timecode_frames && has_picture_timecode(movie);
+}
+
 bool clock_covers(const Movie& movie,uint64_t frame) {
-    return frame<movie.timecode_frames && has_picture_timecode(movie);
+    return frame<movie.timecode_frames && has_picture_timecode(movie) && !movie.timecode_problem;
 }
 
 const char* timecode_warning(const Movie& movie) {
@@ -196,6 +201,7 @@ const char* timecode_warning(const Movie& movie) {
         return "Master timecode is present but is not linked to the picture. The output retains this layout.";
     if (!has_picture_timecode(movie))
         return "Master timecode does not match the picture clock. The output retains both clocks.";
+    if (movie.timecode_problem) return movie.timecode_problem;
     if (movie.timecode_frames<picture.visible_samples())
         return "Master timecode does not cover every displayed frame. The output retains the existing coverage.";
     return nullptr;
@@ -357,7 +363,7 @@ Json master_metadata(const Movie& master) {
         if (json_object_array_length(values.get())) set(result,key,values.release());
         else str(result,key,"not present");
     }
-    if (clock_covers(master,0))
+    if (has_start_timecode(master))
         str(result,"start_timecode",label_for(master.timecode,master.tracks[Timecode]));
     else if (master.tracks[Timecode].id)
         num(result,"stored_timecode_counter",master.timecode);
@@ -512,6 +518,7 @@ uint64_t frame_at_timecode(const Movie& movie,TimecodePosition label,int64_t sla
     if (!has_picture_timecode(movie))
         throw Failure(HOTSPLICE_INVALID_ARGUMENT,
                       "The master has no matching picture timecode. Use a zero-based frame with -at.");
+    if (movie.timecode_problem) throw std::runtime_error(movie.timecode_problem);
     const auto requested=int64_t(timecode_counter(movie.tracks[Timecode],label))-int64_t(movie.timecode);
     require(requested>=0 && clock_covers(movie,uint64_t(requested)),
             "The linked timecode does not cover this label in the master. Use a zero-based frame with -at.");
@@ -2119,7 +2126,7 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
     set(result,"picture",render_settings(video).release());
     const bool advise=!movie.mxf && !video.picture.is_prores();
     if (advise) describe_picture_support(result,video);
-    const auto clock=clock_covers(movie,0);
+    const auto clock=has_start_timecode(movie);
     const auto start=clock ? label_for(movie.timecode,timecode) : std::string{};
     if (clock) str(result,"start_timecode",start);
 
@@ -2378,6 +2385,7 @@ Report resolve_timecode(const std::string& path,Position position,int64_t slate_
     if (position.editor.empty()) frame=frame_at_timecode(movie,*position.timecode,slate_offset);
     else {
         const auto base=picture_position(movie,position);
+        if (movie.timecode_problem) throw std::runtime_error(movie.timecode_problem);
         if (!clock_covers(movie,base))
             editor_error("The linked picture timecode does not cover this position.");
         const auto adjusted=int64_t(base)+slate_offset;

@@ -1299,6 +1299,7 @@ void Movie::load_mxf(const Callbacks& callbacks,hotsplice_phase phase) {
         add(document->clock,Timecode);
         timecode=document->timecode;
         timecode_frames=document->timecode_frames;
+        timecode_problem=document->timecode_problem;
         linked_timecode=true;
     }
     for (const auto& track:document->retained) add(track,tracks.size());

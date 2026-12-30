@@ -1021,10 +1021,26 @@ void read_clock(const std::vector<TimelineTrack>& material,Rate edit_rate,uint64
     out.timecode_frames=std::min(coverage,day-start);
 }
 
-// CP system items repeat a clock and the package identity in every edit unit.
-void check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,const Document& out) {
+// The bits of an ST 12-1 stamp that name a frame: BCD digits, the drop-frame flag and, above
+// 30 fps, the mark for the second frame of a pair. The rest are colour frame and binary group flags.
+uint32_t label_bits(const Track& clock) {
+    const uint32_t field_mark=clock.nominal_fps<=30 ? 0 : clock.nominal_fps==50 ? 0x00000080 : 0x00800000;
+    return 0x3f7f7f3f | 0x40000000 | field_mark;
+}
+
+// CP system items repeat a clock and the package identity in every edit unit. They can contradict
+// the programme clock, so an item that can't be read or compared leaves that clock unconfirmed.
+void check_system_items(const File& file,const Callbacks& callbacks,const Scan& scan,View source_umid,Document& out) {
+    constexpr auto disagrees="The MXF holds two timecodes and they disagree. Use a zero-based frame.";
+    constexpr auto unreadable="Hot/Splice can't read part of the MXF that may hold a second timecode. Use a zero-based frame.";
+    constexpr auto unchecked="Hot/Splice can't check the MXF timecode at this frame rate. Use a zero-based frame.";
     const auto& clock=out.clock;
-    if (!out.elements.empty() && !system_item(out.elements.front())) return;
+    const auto unconfirmed=[&](const char* why) { if (!out.timecode_problem) out.timecode_problem=why; };
+    if (std::ranges::none_of(out.elements,system_item)) return;
+    if (!system_item(out.elements.front())) {
+        if (clock.nominal_fps) unconfirmed(unreadable);
+        return;
+    }
     const uint32_t base=clock.nominal_fps;
     const uint32_t skipped=clock.drop_frame ? base/15 : 0;
     const uint64_t day=base*86400ull-skipped*1296;
@@ -1033,17 +1049,19 @@ void check_system_items(const File& file,const Callbacks& callbacks,const Scan& 
         callbacks.check();
         auto k=out.packages[i].first;
         const auto& system=scan.klvs[k];
+        const bool labelled=i<clock.samples;
         if (system.value.size==57 && system.key[12]==4) {
             const auto item=file.read(system.value.offset,57);
             const auto count=uint32_t(number(item,5,2));
             if (!i) first_count=count;
             require(count==((first_count+i)&0xffff),"MXF system item continuity count disagrees.");
-            if (i<clock.samples && item[40]==0x81) {
-                // ST 12-1 encodes a frame pair plus a field mark at 48, 50
-                // and 60 nominal fps. A 12M stamp cannot prove a label at
-                // higher rates, which need a different representation.
-                require(base<=30 || base==48 || base==50 || base==60,
-                        "MXF system item timecode cannot be checked against the programme at this frame rate.");
+            if (labelled && item[40]!=0x81) {
+                if (!all_zero(slice(item,40,17))) unconfirmed(unreadable);
+            } else if (labelled && base>30 && base!=48 && base!=50 && base!=60) {
+                // ST 12-1 encodes a frame pair plus a field mark at 48, 50 and 60 nominal fps.
+                // Its stamp cannot prove a label at higher rates.
+                unconfirmed(unchecked);
+            } else if (labelled) {
                 auto frame=(out.timecode+i)%day;
                 if (skipped) {
                     const auto block=base*600-9*skipped;
@@ -1054,9 +1072,14 @@ void check_system_items(const File& file,const Callbacks& callbacks,const Scan& 
                 const auto seconds=frame/base;
                 const auto expected=av_timecode_get_smpte({int(clock.scale),int(clock.delta)},clock.drop_frame,
                     int(seconds/3600),int(seconds/60%60),int(seconds%60),int(frame%base));
-                require(number(item,41,4)==expected,"MXF system item timecode disagrees with the programme.");
+                if ((number(item,41,4)^expected)&label_bits(clock)) {
+                    // Up to 30 fps this has always refused the file. Faster files were never
+                    // compared, so frame numbers must keep working in them.
+                    require(base>30,"MXF system item timecode disagrees with the programme.");
+                    out.timecode_problem=disagrees;
+                }
             }
-        }
+        } else if (labelled) unconfirmed(unreadable);
         while (fill(scan.klvs[++k].key)) {}
         const auto& package=scan.klvs[k];
         if (system_item(package.key) && package.value.size==35) {

@@ -386,6 +386,7 @@ AudioSplice::AudioSplice(const Movie& input,const File& source,const AudioSelect
             require(wave && wave->time_reference && master.linked_timecode && master.timecode_frames &&
                     matches_picture_clock(picture,timecode),
                     "BWF placement requires a time reference and matching master picture timecode.");
+            if (master.timecode_problem) throw std::runtime_error(master.timecode_problem);
             const auto origin=audio_sample_boundary(master.timecode,picture.delta,picture.scale,track.pcm.rate);
             require(*wave->time_reference>=origin,"The Broadcast WAVE starts before the master.");
             start=*wave->time_reference-origin;

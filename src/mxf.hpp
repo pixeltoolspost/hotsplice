@@ -105,6 +105,7 @@ struct Document {
     Bytes programme;               // material package UMID
     uint64_t stream_bytes{},timecode_frames{};
     uint32_t timecode{},body_sid{},index_sid{};
+    const char* timecode_problem{}; // why the system items leave the clock unconfirmed, if they do
     bool clip_wrapped{},constant_index{},trailing_entry{},ambiguous_clock{},scan_label_differs{},avid_labels{},source_clock{},has_object_directory{},has_peak_envelope{};
     bool aligned{},has_fill{};
 };

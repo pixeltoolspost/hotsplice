@@ -545,43 +545,192 @@ def long():
         print(f"PASS cancelled phase {phase} in {time.monotonic() - started:.3f} s, nothing left behind", flush=True)
 
 
+SYSTEM_PACK = bytes.fromhex("04010100")
+STAMP = 41  # the four BCD bytes of the user timecode in a 57-byte system item
+DISAGREES = "The MXF holds two timecodes and they disagree. Use a zero-based frame."
+UNREADABLE = "Hot/Splice can't read part of the MXF that may hold a second timecode. Use a zero-based frame."
+UNCHECKED = "Hot/Splice can't check the MXF timecode at this frame rate. Use a zero-based frame."
+
+
+def advance_programme(data, frames):
+    """Start both programme clocks later. The clock in the system items keeps the original start."""
+    result = bytearray(data)
+    clocks = [k for k in klvs(data) if k.key.endswith(bytes.fromhex("01011400"))]
+    assert len(clocks) == 2
+    for clock in clocks:
+        at = property_offset(data, clock, 0x1501)
+        struct.pack_into(">Q", result, at, struct.unpack_from(">Q", data, at)[0] + frames)
+    return bytes(result)
+
+
+def resize_system_items(data, size):
+    """Declare every 57-byte system item as 56 or 58 bytes. Its length field absorbs the byte, so nothing moves."""
+    result = bytearray(data)
+    items = [k for k in klvs(data) if k.key.endswith(SYSTEM_PACK)]
+    assert items and all(k.value == k.start + 20 and k.end - k.value == 57 for k in items)
+    for k in items:
+        length = {56: b"\x84\0\0\0\x38", 58: b"\x82\0\x3a"}[size]
+        result[k.start + 16:k.end] = length + (data[k.value:k.end] + b"\0")[:size]
+    assert len(result) == len(data)
+    return bytes(result)
+
+
+def frames_only(why, master, donor, start, label):
+    """Timecode can't place or label a frame in this master or fix. Inspection and frame numbers still work."""
+    output, jobs = WORK / "refused.mxf", WORK / "jobs.json"
+    before = master.read_bytes()
+    refused(why, "tc", master, label, status=3)
+    refused(why, "tc", master, "tc:" + label.replace(":", "").replace(";", ""), status=3)
+    refused(why, "tc", master, "head+3f", status=3)
+    cut = ("--duration", "1f", "--full-decode", output)
+    refused(why, "splice", "-i", master, "-patch", donor, "--in", label, *cut, status=3, output=output)
+    refused(why, "splice", "-i", donor, "-patch", master, "--in", "0", "--source-in", label, *cut, status=3, output=output)
+    jobs.write_text(json.dumps([{"master": str(master), "patch": str(donor), "at": label, "output": str(output)}]))
+    refused(why, "batch", jobs, status=3, output=output)
+
+    seen = json.loads(ok(CLI, "--json", "inspect", master))["result"]
+    assert seen["start_timecode"] == start and seen["master_timecode_warning"] == why, seen
+    assert "Warning: " + why in ok(CLI, "inspect", master).decode()
+    output = WORK / "by-frame.mxf"
+    cut = ("--duration", "1f", "--full-decode")
+    preview = json.loads(ok(CLI, "--json", "splice", "-i", master, "-patch", donor, "--in", "3", *cut, "--dry-run", output))["result"]
+    assert preview["master_timecode_warning"] == why and "first_timecode" not in preview and not output.exists(), preview
+    for target, source, first, taken in ((master, donor, 3, 0), (donor, master, 0, 3)):
+        receipt = json.loads(ok(CLI, "--json", "splice", "-i", target, "-patch", source, "--in", first,
+                                "--source-in", taken, *cut, output))["result"]
+        assert receipt["first_frame"] == first and (target == donor or "first_timecode" not in receipt), receipt
+        want = coded_pictures(target)
+        want[first] = coded_pictures(source)[taken]
+        assert coded_pictures(output) == want
+        if pictures(before):  # DNx, whose pictures all have one size
+            assert output.read_bytes() == expected_bytes(target, source, first, first + 1, taken)
+        output.unlink()
+    plan = WORK / "by-frame.json"
+    plan.write_bytes(ok(CLI, "plan", master, donor, 3, 4, 0))
+    ok(CLI, "apply", plan, output)
+    ok(CLI, "verify", plan, output)
+    output.unlink()
+    assert master.read_bytes() == before
+
+
 def clock_conflict():
-    output = WORK / "refused.mxf"
-    for rate, start, label in (("50", "01:00:00:00", "01:00:00:03"),
-                               ("48", "01:00:00:00", "01:00:00:03"),
-                               ("48000/1001", "01:00:00:00", "01:00:00:03"),
-                               ("60", "01:00:00:00", "01:00:00:03"),
-                               ("60000/1001", "00:00:59;59", "00:01:00;06")):
+    for rate, start, label, moved in (("50", "01:00:00:00", "01:00:00:03", "01:00:00:02"),
+                                      ("48", "01:00:00:00", "01:00:00:03", "01:00:00:02"),
+                                      ("48000/1001", "01:00:00:00", "01:00:00:03", "01:00:00:02"),
+                                      ("60", "01:00:00:00", "01:00:00:03", "01:00:00:02"),
+                                      ("60000/1001", "00:00:59;59", "00:01:00;06", "00:01:00;05")):
         name = rate.replace("/", "-")
         master = encode(f"{name}.mxf", 4, rate, start)
         donor = encode(f"{name}-fix.mxf", 4, rate, start, fix=True)
         assert json.loads(ok(CLI, "--json", "tc", master, label))["result"]["frame"] == 3
         original = master.read_bytes()
-        data = bytearray(original)
-        clocks = [k for k in klvs(original) if k.key.endswith(bytes.fromhex("01011400"))]
-        assert len(clocks) == 2
-        for clock in clocks:
-            at = property_offset(original, clock, 0x1501)
-            struct.pack_into(">Q", data, at, struct.unpack_from(">Q", data, at)[0] + 2)
-        conflict = write(f"{name}-conflict.mxf", data)
-        why = "system item timecode disagrees with the programme"
-        refused(why, "splice", "-i", conflict, "-patch", donor, "--in", label, "--duration", "1f",
-                "--full-decode", output, status=3, output=output)
-        refused(why, "tc", conflict, label, status=3)
-        refused(why, "splice", "-i", donor, "-patch", conflict, "--in", start, "--duration", "1f",
-                "--source-in", label, output, status=3, output=output)
-        assert conflict.read_bytes() == data and master.read_bytes() == original
+        frames_only(DISAGREES, write(f"{name}-conflict.mxf", advance_programme(original, 2)), donor, moved, label)
+        assert master.read_bytes() == original
 
         # Flip only the high-rate field mark in the last system item.
         system = entry(original, "04010100", last=True)
         at = system.value + (44 if rate == "50" else 42)
-        bad_field = write(f"{name}-field.mxf", change(original, at, bytes([original[at] ^ 0x80])))
-        refused(why, "tc", bad_field, label, status=3)
+        refused(DISAGREES, "tc", write(f"{name}-field.mxf", change(original, at, bytes([original[at] ^ 0x80]))), label, status=3)
         print("PASS high-rate timecode", rate, flush=True)
 
-    for rate in ("100", "120"):
-        master = encode(f"{rate}.mxf", 4, rate, "01:00:00:00", codec="prores_ks", profile="3", pixel="yuv422p10le")
-        refused("system item timecode cannot be checked against the programme", "tc", master, "01:00:00:003", status=3)
+    # Up to 30 fps a disagreement still refuses the whole file, as in 0.10.0.
+    original = encode("25.mxf", 4).read_bytes()
+    conflict = write("25-conflict.mxf", advance_programme(original, 2))
+    for command in (("inspect", conflict), ("tc", conflict, "01:00:00:03"), ("plan", conflict, WORK / "25.mxf", 3, 4, 0)):
+        refused("system item timecode disagrees with the programme", *command, status=3)
+
+
+def clock_unreadable():
+    """A system item or stamp that can't be read may hide a conflict, so it is not the same as no second clock."""
+    for rate in ("25", "50"):
+        start, label = "01:00:00:00", "01:00:00:03"
+        original = encode(f"{rate}.mxf", 4, rate).read_bytes()
+        donor = encode(f"{rate}-fix.mxf", 4, rate, fix=True)
+        conflict = advance_programme(original, 2)
+        for size in (56, 58):
+            frames_only(UNREADABLE, write(f"{rate}-{size}.mxf", resize_system_items(conflict, size)), donor,
+                        "01:00:00:02", label)
+        frames_only(UNREADABLE, write(f"{rate}-matching.mxf", resize_system_items(original, 58)), donor, start, label)
+        # One damaged item is enough, wherever it is.
+        last, whole = entry(original, "04010100", last=True), resize_system_items(original, 58)
+        one = write(f"{rate}-one.mxf", original[:last.start] + whole[last.start:last.end] + original[last.end:])
+        refused(UNREADABLE, "tc", one, label, status=3)
+        # A date stamp of another type (ST 309) in place of the timecode.
+        typed = bytearray(conflict)
+        for item in klvs(conflict):
+            if item.key.endswith(SYSTEM_PACK):
+                typed[item.value + 40] = 0x82
+        frames_only(UNREADABLE, write(f"{rate}-type.mxf", typed), donor, "01:00:00:02", label)
+        # The generic container's own kind of system item, which Hot/Splice doesn't read.
+        generic = bytearray(conflict)
+        for item in klvs(conflict):
+            if item.key[8:13] == bytes.fromhex("0d01030104"):
+                generic[item.start + 12] = 0x14
+        frames_only(UNREADABLE, write(f"{rate}-generic.mxf", generic), donor, "01:00:00:02", label)
+        # No stamp at all hides nothing.
+        bare = bytearray(original)
+        remove_system_timestamps(bare)
+        assert json.loads(ok(CLI, "--json", "tc", write(f"{rate}-bare.mxf", bare), label))["result"]["frame"] == 3
+        print("PASS unreadable system items", rate, flush=True)
+
+    # Sound placed by the Broadcast WAVE time reference also relies on the programme clock.
+    clean = encode("sound.mxf", 9, sound=True)
+    damaged, output = write("sound-58.mxf", resize_system_items(clean.read_bytes(), 58)), WORK / "sound-out.mxf"
+    bext = b"bext" + struct.pack("<I", 346) + bytes(338) + struct.pack("<Q", 3600 * 48000 + 1920)
+    samples = bytes(range(1, 241)) * 8
+    chunks = (b"WAVE" + bext + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 144000, 3, 24) +
+              b"data" + struct.pack("<I", len(samples)) + samples)
+    wave = write("fix.wav", b"RIFF" + struct.pack("<I", len(chunks)) + chunks)
+    route = ("-audio", wave, "-map-a", "1.1=1.1")
+    ok(CLI, "audio", "-i", clean, *route, "-at", "bext", output)
+    placed = output.read_bytes()
+    output.unlink()
+    for at in ("bext", "01:00:00:01"):
+        refused(UNREADABLE, "audio", "-i", damaged, *route, "-at", at, output, status=3, output=output)
+    ok(CLI, "audio", "-i", damaged, *route, "-at", "1", output)
+    assert output.read_bytes() == resize_system_items(placed, 58)
+    print("PASS sound placement", flush=True)
+
+
+def clock_flags():
+    """Only the digits, the drop-frame flag and the high-rate field mark name a frame. Other flags may be set."""
+    digits, drop = 0x3F7F7F3F, 0x40000000
+    for rate, start, label, field in (("50", "01:00:00:00", "01:00:00:03", 0x80), ("25", "01:00:00:00", "01:00:00:03", 0),
+                                      ("48", "01:00:00:00", "01:00:00:03", 0x800000),
+                                      ("60000/1001", "00:00:59;59", "00:01:00;06", 0x800000),
+                                      ("30000/1001", "00:00:59;29", "00:01:00;04", 0)):
+        name = rate.replace("/", "-")
+        original = encode(f"{name}.mxf", 4, rate, start).read_bytes()
+        stamps = [k.value + STAMP for k in klvs(original) if k.key.endswith(SYSTEM_PACK)]
+
+        def flipped(mask, places):
+            data = bytearray(original)
+            for at in places:
+                struct.pack_into(">I", data, at, struct.unpack_from(">I", data, at)[0] ^ mask)
+            return write(f"{name}-flags.mxf", data)
+
+        other = 0xFFFFFFFF & ~(digits | drop | field)
+        for mask in (*(1 << bit for bit in range(32) if other >> bit & 1), other):
+            assert json.loads(ok(CLI, "--json", "tc", flipped(mask, stamps), label))["result"]["frame"] == 3, hex(mask)
+        why = DISAGREES if rate in ("50", "48", "60000/1001") else "system item timecode disagrees with the programme"
+        for mask in (1 << bit for bit in range(32) if (digits | drop | field) >> bit & 1):
+            refused(why, "tc", flipped(mask, stamps[-1:]), label, status=3)
+        print("PASS timecode flags", rate, flush=True)
+
+
+def clock_high_rate():
+    for rate, start, label in (("100", "01:00:00:000", "01:00:00:003"), ("120", "01:00:00:000", "01:00:00:003"),
+                               ("120000/1001", "00:00:59;118", "00:01:00;009")):
+        name = rate.replace("/", "-")
+        codec = dict(codec="prores_ks", profile="3", pixel="yuv422p10le")
+        written = "00:00:59;118" if ";" in start else "01:00:00:00"
+        master = encode(f"{name}.mxf", 4, rate, written, **codec)
+        frames_only(UNCHECKED, master, encode(f"{name}-fix.mxf", 4, rate, written, fix=True, **codec), start, label)
+        # Without stamps there is nothing to contradict the programme clock.
+        bare = bytearray(master.read_bytes())
+        remove_system_timestamps(bare)
+        assert json.loads(ok(CLI, "--json", "tc", write(f"{name}-bare.mxf", bare), label))["result"]["frame"] == 3
+        print("PASS frame numbers at", rate, flush=True)
 
 
 def remove_system_timestamps(data):
@@ -692,6 +841,7 @@ GROUPS = {
     "2997ndf": lambda: positive("30000/1001", "00:00:59:25", ("00:01:00:00", 5)),
     "negatives": negatives, "forged": forged, "trace": trace, "long": long, "agent": agent,
     "clock-conflict": clock_conflict, "clock-coverage": clock_coverage, "clock-offset": clock_offset,
+    "clock-unreadable": clock_unreadable, "clock-flags": clock_flags, "clock-high-rate": clock_high_rate,
     "fuzz-1": lambda: fuzz(1), "fuzz-2": lambda: fuzz(2), "fuzz-3": lambda: fuzz(3), "fuzz-4": lambda: fuzz(4),
 }
 if __name__ == "__main__":
