@@ -193,4 +193,4 @@ Resolve PQ and HLG exports we tested had color tags but none of those values.
 
 ## What can trigger a refusal
 
-External media references, multiple picture tracks, fragmented or encrypted files, unsupported rotation or edit lists, ambiguous timing, and media chunks outside or overlapping the sample area can all cause a refusal. For timecode edits, use a label that exists in the master's clock. Use a numeric position when that clock is absent or short. MP4, MKV, H.264 and HEVC are refused. They are next on the [roadmap](../ROADMAP.md).
+External media references, multiple picture tracks, fragmented or encrypted files, unsupported rotation or edit lists, ambiguous timing, and media chunks outside or overlapping the sample area can all cause a refusal. For timecode edits, use a label that exists in the master's clock. Use a numeric position when that clock is absent or short. MP4, MKV, H.264 and HEVC are refused.

@@ -47,4 +47,4 @@ To use Hot/Splice yourself:
 - [Quick start for source builds](QUICK-START.md)
 - [C library](LIBRARY.md)
 - [System approval](MANAGED-APPROVAL.md), which isn't part of this release
-- [Changelog](../CHANGELOG.md) and [roadmap](../ROADMAP.md)
+- [Changelog](../CHANGELOG.md)

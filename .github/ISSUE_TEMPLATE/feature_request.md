@@ -4,7 +4,7 @@ about: Ask for a format, or describe a finished-master job you would like to do
 title: ""
 ---
 
-GitHub issues are public. Share only non-confidential information, and leave client footage, names and file paths out. The [roadmap](https://github.com/pixeltoolspost/hotsplice/blob/main/ROADMAP.md) lists what is already planned.
+GitHub issues are public. Share only non-confidential information, and leave client footage, names and file paths out. [Formats](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/FORMATS.md) lists what already works.
 
 ## What are you trying to deliver?
 

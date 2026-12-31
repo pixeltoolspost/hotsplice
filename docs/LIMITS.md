@@ -4,7 +4,7 @@
 
 - **Change the length.** Every fix replaces the same number of frames or samples, and the new movie runs as long as the master.
 - **Convert a fix.** The fix has to [match the master](MATCH-YOUR-EXPORT.md).
-- **Open MP4, MKV, H.264 or HEVC.** They're next on the [roadmap](../ROADMAP.md).
+- **Open MP4, MKV, H.264 or HEVC.**
 - **Replace compressed sound**, such as AAC. Sound fixes are [PCM only](CLI.md#replace-pcm-audio).
 - **Put a list of fixes into an MXF.** [MXF masters](MXF.md) take one fix at a time. A [fix list](FIX-LISTS.md) puts 2 to 32 fixes into a MOV master, and its sound fixes start and end with hard cuts.
 - **Fix sound in a CineForm master.** Those take picture fixes only.

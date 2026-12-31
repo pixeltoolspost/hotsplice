@@ -23,6 +23,6 @@
 - [Warranty, codec, patent and trademark notice](NOTICE)
 - [Agent instructions](AGENTS.md)
 - [MCP setup](docs/AGENT-SETUP.md)
-- [Roadmap](ROADMAP.md)
+- [What works now](ROADMAP.md)
 
 - [Several fixes to one master](docs/CLI.md#several-fixes-to-one-master): Preview and run `splice-many`, or use `plan-many` with `apply` and `verify`. Agents can use MCP `plan_many` with one terminal approval.

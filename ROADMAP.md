@@ -1,8 +1,4 @@
-# Roadmap
-
-What Hot/Splice does now, and what we want to add next. Plans can change, and nothing here has a date.
-
-## Now
+# What works now
 
 Hot/Splice has builds for Mac, Windows and Linux.
 
@@ -17,17 +13,3 @@ Hot/Splice has builds for Mac, Windows and Linux.
 - **MCP server.** Prepare and verify repairs with an MCP client and approve the exact edit in your own terminal.
 
 See [supported files](docs/FORMATS.md), [current limits](docs/LIMITS.md) and the [changelog](CHANGELOG.md).
-
-## Next
-
-- **MP4 and MKV.** Fix an MP4 and get an MP4 back. For MKV, keep its chapters, tags and attachments.
-- **H.264 and H.265 (HEVC).** These only cut cleanly at certain frames. Hot/Splice will show you the nearest ones.
-- **Wider CineForm.** Sound fixes, and tests with a current version of Premiere Pro.
-- **More MXF.** XDCAM, AVC-Intra and other broadcast types.
-- **Built-in bug report.** For now, report bugs through [GitHub Issues](https://github.com/pixeltoolspost/hotsplice/issues/new/choose) or email [jason@pixeltoolspost.com](mailto:jason@pixeltoolspost.com).
-
-## Later
-
-- **More picture codecs.** XDCAM, uncompressed, AVC-Intra and JPEG 2000.
-- **IMF and DCP.** For streaming and cinema packages. Encrypted DCPs too, using your own keys.
-- **Encoded audio.** Replace compressed audio tracks as well as PCM.

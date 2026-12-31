@@ -246,7 +246,7 @@ A refusal means no new movie was written. Your master and fix are unchanged. Run
 | The timecode was refused | Confirm it with [`timecode`](#find-the-frame-or-timecode), or use a frame number. |
 | The audio format differs | Export the sound again with the master's sample rate and bit depth. |
 | The levels of the fix look wrong | Export the fix at the [master's data levels](MATCH-YOUR-EXPORT.md#data-levels). If you meant to change them, add `--accept-levels`. |
-| The file is an MP4, MKV, H.264 or HEVC | These aren't supported yet. See the [roadmap](../ROADMAP.md). |
+| The file is an MP4, MKV, H.264 or HEVC | These aren't supported. See [formats](FORMATS.md). |
 | The new name is already in use | Choose another name. |
 | The drive can't take the new file | On a Mac, save to an APFS drive with room for a full copy of the movie. |
 

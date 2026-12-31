@@ -107,7 +107,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 | **ProRes** MOV | 422 Proxy, LT, 422 and HQ, plus 4444 and 4444 XQ with or without alpha. Progressive or interlaced. Tested from SD to 8K. | PCM, from one channel to a full mix |
 | **DNxHD** MOV (new) | 1080p and 720p, plus 1080i with the top field first | PCM |
 | **DNxHR** MOV (new) | LB, SQ, HQ, HQX and 444, progressive, from SD to 8K | PCM |
-| **CineForm** MOV (new) | Progressive files from Resolve, older Adobe apps, the GoPro CineForm codec or FFmpeg, up to 8K. Export both files from the same app with the same settings. See [what was tested](docs/FORMATS.md#cineform-mov). | Not yet |
+| **CineForm** MOV (new) | Progressive files from Resolve, older Adobe apps, the GoPro CineForm codec or FFmpeg, up to 8K. Export both files from the same app with the same settings. See [what was tested](docs/FORMATS.md#cineform-mov). | No |
 | **MXF** (new) | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within the [tested limits](docs/MXF.md) | PCM in OP1a |
 
 [HDR10 picture fixes](docs/HDR10.md) work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
@@ -118,7 +118,7 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 
 [Formats](docs/FORMATS.md) has the full list of sizes, rates and types.
 
-### What doesn't work yet
+### What doesn't work
 
 - Interlaced or 3D CineForm, and CineForm in AVI or MXF.
 - Other MXF types, and MXF in XDCAM, AVC-Intra or JPEG 2000.
@@ -126,8 +126,6 @@ See the [picture and audio examples](docs/EXAMPLES.md).
 - Changing the length of the master. A fix replaces the same number of frames.
 - Replacing compressed audio such as AAC.
 - Several fixes at once in an MXF master or in guided mode.
-
-The [roadmap](ROADMAP.md) lists what we plan to add. Plans can change.
 
 ## What it checks
 
@@ -248,7 +246,7 @@ You don't have to write code to help. Tell us about a master Hot/Splice refused,
 - **Start:** [Install](docs/INSTALL.md) · [First fix](docs/FIRST-FIX.md) · [Common tasks](docs/COMMON-TASKS.md) · [Fix lists](docs/FIX-LISTS.md) · [User guide](docs/USER-GUIDE.md) · [Examples](docs/EXAMPLES.md) · [Overview](docs/OVERVIEW.md) · [Quick start](docs/QUICK-START.md)
 - **Files:** [Formats](docs/FORMATS.md) · [Match your export](docs/MATCH-YOUR-EXPORT.md) · [MXF](docs/MXF.md) · [HDR10](docs/HDR10.md) · [Limits](docs/LIMITS.md) · [Verification](docs/VERIFICATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 - **Commands and agents:** [Set up with Claude](docs/CLAUDE-SETUP.md) · [CLI](docs/CLI.md) · [Shorthand](docs/SHORTHAND.md) · [Agent setup](docs/AGENT-SETUP.md) · [Library](docs/LIBRARY.md)
-- **Project:** [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+- **Project:** [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 The code is licensed under [GPL-3.0-only](LICENSE). See the [project notice](NOTICE) and [dependency licenses](THIRD_PARTY_LICENSES.md). The PixelTools names and logos and the artwork in `docs/art` are outside the GPL grant. The incorporated *Spring* stills retain their CC BY 4.0 license. See [artwork credits](docs/art/SOURCES.md).
 
