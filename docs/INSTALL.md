@@ -14,10 +14,10 @@ Get the file for your computer from the [release page](https://github.com/pixelt
 
 | Computer | File | Needs |
 | --- | --- | --- |
-| Mac | `hotsplice-0.10.1-macos-universal.dmg` | macOS 13 or later |
-| Windows | `hotsplice-0.10.1-windows-x64.zip` | 64-bit Windows 10 or later |
-| Linux, Intel or AMD | `hotsplice-0.10.1-linux-x86_64.tar.gz` | glibc 2.38 and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04 |
-| Linux, ARM64 | `hotsplice-0.10.1-linux-arm64.tar.gz` | glibc 2.38 and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04 |
+| Mac | `hotsplice-0.10.2-macos-universal.dmg` | macOS 13 or later |
+| Windows | `hotsplice-0.10.2-windows-x64.zip` | 64-bit Windows 10 or later |
+| Linux, Intel or AMD | `hotsplice-0.10.2-linux-x86_64.tar.gz` | glibc 2.38 and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04 |
+| Linux, ARM64 | `hotsplice-0.10.2-linux-arm64.tar.gz` | glibc 2.38 and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04 |
 
 Hot/Splice™ doesn't need FFmpeg or any other program to make a fix. The optional AI tools need Python 3.11 or later.
 
@@ -29,7 +29,7 @@ Hot/Splice™ doesn't need FFmpeg or any other program to make a fix. The option
    cd ~/Downloads && shasum -a 256 --ignore-missing -c SHA256SUMS
    ```
 
-   You should see `hotsplice-0.10.1-macos-universal.dmg: OK`. If it says `FAILED`, delete the file and download it again.
+   You should see `hotsplice-0.10.2-macos-universal.dmg: OK`. If it says `FAILED`, delete the file and download it again.
 
 2. Open the DMG and drag **Hot/Splice** to **Applications**. Eject the DMG.
 3. Open **Hot/Splice** from Applications. The app is signed and notarized. Click **Open** if macOS asks about a file from the internet. To make a fix, click **Open Guided Repair** and drag in the master and the fix when it asks.
@@ -40,7 +40,7 @@ Hot/Splice™ doesn't need FFmpeg or any other program to make a fix. The option
    hotsplice --version
    ```
 
-   The first line should be `Hot/Splice 0.10.1`. Next, [make your first fix](FIRST-FIX.md) with practice files.
+   The first line should be `Hot/Splice 0.10.2`. Next, [make your first fix](FIRST-FIX.md) with practice files.
 
    ![Two Terminal windows. The first says terminal commands are ready. In the second, hotsplice --version prints Hot/Splice 0.10.0 and the license notice.](art/mac-terminal-commands.png)
 
@@ -56,13 +56,13 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 
    ```powershell
    cd ~\Downloads
-   Get-FileHash .\hotsplice-0.10.1-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\hotsplice-0.10.2-windows-x64.zip -Algorithm SHA256
    Select-String windows-x64 .\SHA256SUMS
    ```
 
    The two long codes should match. Capital letters don't matter. If they differ, delete the file and download it again.
 
-2. Right-click the ZIP and choose **Extract All**. Open the extracted folder until you see `hotsplice.exe`. It can be one folder further in, inside another folder named `hotsplice-0.10.1-windows-x64`. Move the folder that holds `hotsplice.exe` somewhere permanent and name it, such as `C:\Tools\Hotsplice`. Keep all of its files together.
+2. Right-click the ZIP and choose **Extract All**. Open the extracted folder until you see `hotsplice.exe`. It can be one folder further in, inside another folder named `hotsplice-0.10.2-windows-x64`. Move the folder that holds `hotsplice.exe` somewhere permanent and name it, such as `C:\Tools\Hotsplice`. Keep all of its files together.
 3. Double-click `Guided.cmd` in that folder to make a fix by dragging in files. `hotsplice.exe` is signed, but Windows can still show **Windows protected your PC** for a new download. If the checksum matched, click **More info**, then **Run anyway**.
 4. To type `hotsplice` in any folder, add the folder to your PATH:
    - Open **Start**, type **environment variables** and choose **Edit environment variables for your account**.
@@ -74,7 +74,7 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
    hotsplice --version
    ```
 
-   The first line should be `Hot/Splice 0.10.1`. Without the PATH step, open PowerShell in the Hot/Splice folder and type `.\hotsplice.exe` wherever the guides say `hotsplice`. Next, [make your first fix](FIRST-FIX.md) with practice files.
+   The first line should be `Hot/Splice 0.10.2`. Without the PATH step, open PowerShell in the Hot/Splice folder and type `.\hotsplice.exe` wherever the guides say `hotsplice`. Next, [make your first fix](FIRST-FIX.md) with practice files.
 
    The same steps in PowerShell:
 
@@ -97,8 +97,8 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 2. Extract it and open the new folder. On ARM64, use `linux-arm64` in the first line and `linux-aarch64` in the second.
 
    ```sh
-   tar -xzf hotsplice-0.10.1-linux-x86_64.tar.gz
-   cd Hotsplice-0.10.1-linux-x86_64
+   tar -xzf hotsplice-0.10.2-linux-x86_64.tar.gz
+   cd Hotsplice-0.10.2-linux-x86_64
    ```
 
 3. Check that it runs on your system.
@@ -107,7 +107,7 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
    ./payload/hotsplice --version
    ```
 
-   You should see `Hot/Splice 0.10.1`. You can keep using it from this folder, or carry on to install it.
+   You should see `Hot/Splice 0.10.2`. You can keep using it from this folder, or carry on to install it.
 
 4. Install it for your account. This doesn't need `sudo`.
 

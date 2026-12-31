@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.20)
-project(Hotsplice VERSION 0.10.1 LANGUAGES CXX)
+project(Hotsplice VERSION 0.10.2 LANGUAGES CXX)
 
 set(MEDIA_PATCH_CLI_NAME "hotsplice" CACHE STRING "Installed executable name")
 if(NOT MEDIA_PATCH_CLI_NAME MATCHES "^[a-zA-Z0-9][a-zA-Z0-9_-]*$")

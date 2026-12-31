@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.10.2 — Apple ProRes and safer saves (2026-12-31)
+
+- Fixed ProRes MOV files exported by Apple tools being refused with a track header error.
+- Fixed repairs continuing when an input or output folder was moved or replaced during the repair, including MXF picture files with separate sound files.
+
 ## v0.10.1 — CineForm and MXF timecode (2026-12-30)
 
 ### CineForm MOV
