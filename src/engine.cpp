@@ -62,7 +62,9 @@ void Callbacks::update(hotsplice_phase phase,uint64_t done,uint64_t total) const
 void require(bool condition, std::string_view detail) {
     if (!condition) throw std::runtime_error(std::string(detail));
 }
-File::File(const std::string& path) : File(platform::open_input(platform::from_utf8(path))) {}
+File::File(const std::string& name) : File(platform::open_input(platform::from_utf8(name))) {
+    path=std::filesystem::absolute(platform::from_utf8(name));
+}
 File::File(platform::Handle owned_fd) : fd(owned_fd) {
     try {
         initial=platform::file_info(fd);
@@ -91,6 +93,16 @@ Bytes File::read(uint64_t at, size_t count) const {
 }
 void File::unchanged() const {
     require(initial.same_snapshot(platform::file_info(fd)),"file changed during operation");
+    if (path.empty()) return;
+    bool same=false;
+    try {
+        const platform::UniqueHandle current(platform::open_input(path));
+        same=platform::file_info(current.get()).same_file(initial);
+    } catch (const std::runtime_error&) {} // nothing there, or no longer a file
+    if (!same) {
+        const auto message=platform::to_utf8(path.filename())+" was moved or replaced while Hot/Splice was using it. Check its folder, then try again.";
+        throw Failure(HOTSPLICE_IO_ERROR,message.c_str());
+    }
 }
 std::string File::identity(const Callbacks& callbacks) const {
     platform::Sha256 state;
@@ -1251,6 +1263,12 @@ public:
     void check_space(uint64_t bytes) const { dir.check_space(bytes); }
     platform::FileInfo directory_identity() const { return dir.identity(); }
     void check_preview(uint64_t bytes) const { dir.check_preview(bytes); }
+    void check_folder() const {
+        bool same=false;
+        try { same=platform::Directory(folder).identity().same_file(dir.identity()); }
+        catch (const std::runtime_error&) {} // nothing there
+        if (!same) throw Failure(HOTSPLICE_IO_ERROR,"The output folder was moved or replaced while Hot/Splice was working, so nothing was saved. Check the folder, then try again.");
+    }
     platform::FileInfo prepare_permissions(platform::Handle writer,const File& candidate,const File& master) {
         candidate.unchanged();
         auto attrs=platform::attributes(master.fd);
@@ -1272,12 +1290,13 @@ public:
         dir.flush();
     }
 private:
+    std::filesystem::path folder;
     platform::Directory dir;
     std::string name,temporary;
     platform::Handle writer=platform::invalid_handle;
 
     explicit Destination(const std::filesystem::path& path)
-        : dir(path.has_parent_path()?path.parent_path():std::filesystem::path(".")),
+        : folder(std::filesystem::absolute(path.has_parent_path()?path.parent_path():std::filesystem::path("."))),dir(folder),
           name(platform::to_utf8(path.filename())) {
         require(!name.empty() && name!="." && name!="..","invalid destination name");
         if (dir.exists(name))
@@ -1413,8 +1432,10 @@ Publication publish_verified(Destination& destination,const File& master,uint64_
     auto ready=destination.prepare_permissions(fd,candidate,master);
     platform::flush_file(fd);
     require(ready.same_snapshot(platform::file_info(fd)),"file changed during operation");
-    check_inputs();
     callbacks.check();
+    // Keep these checks immediately before giving the verified file its final name.
+    destination.check_folder();
+    check_inputs();
     destination.publish(candidate);
     return {identified,copied,verified,Clock::now(),decoded,candidate.read_bytes.load(std::memory_order_relaxed)};
 }

@@ -31,10 +31,12 @@ public:
     File& operator=(const File&) = delete;
     platform::Handle fd;
     platform::FileInfo initial{};
+    std::filesystem::path path; // Empty for a file opened by handle.
     mutable std::atomic<uint64_t> read_bytes{};
     uint64_t size() const;
     void read(uint64_t offset, uint8_t* dest, size_t count) const;
     Bytes read(uint64_t offset, size_t count) const;
+    // Confirm both the open file snapshot and the identity reached by its original path.
     void unchanged() const;
     std::string identity(const Callbacks& callbacks) const;
 };

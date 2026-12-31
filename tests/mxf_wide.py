@@ -5,20 +5,24 @@
 Each group makes its own files with system FFmpeg 9.0.2 and, where named, BBC bmx 1.6 raw2bmx. The expected
 result comes from system FFmpeg packet hashes and from this file's own KLV walk, never from Hot/Splice.
 Fixtures are generated, so a pass is laboratory evidence and says nothing about files from an editing system."""
+import contextlib
 import hashlib
 import json
 import os
-import pty
 from pathlib import Path
 import random
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import time
 from xml.etree import ElementTree
+
+if os.name != "nt":
+    import pty
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mxf_reader import klvs, property_offset
@@ -154,9 +158,10 @@ def bmx(name, codec, profile, rate="25", sound=(), extra=(), timecode="01:00:00:
 
 def ffmpeg(name, codec, profile, rate="25", sound=(), extra=(), timecode="01:00:00:00", muxer="mxf", size=None):
     result = []
+    suffix = "mov" if muxer == "mov" else "mxf"
     for fix in (False, True):
         frames = FIX if fix else MASTER
-        path = WORK / f"{name}-{'fix' if fix else 'master'}.mxf"
+        path = WORK / f"{name}-{'fix' if fix else 'master'}.{suffix}"
         source, options = picture_input(codec, profile, rate, fix, size)
         inputs, maps = list(source), ["-map", "0:v"]
         for i, channels in enumerate(sound):
@@ -767,6 +772,155 @@ def linked():
     print(f"PASS {len(places) + 3} forged OP-Atom outputs refused by the full check and by the byte check alone", flush=True)
 
 
+def folder_link(link, folder):
+    """A folder under a second name. Windows lets anyone make a junction, but not a symbolic link."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
+@contextlib.contextmanager
+def paused(process):
+    """Hold a running program still."""
+    if os.name == "nt":
+        import ctypes
+        api, handle = ctypes.WinDLL("ntdll"), ctypes.c_void_p(int(process._handle))
+        assert api.NtSuspendProcess(handle) == 0
+        try:
+            yield
+        finally:
+            assert api.NtResumeProcess(handle) == 0
+        return
+    process.send_signal(signal.SIGSTOP)
+    deadline = time.monotonic() + 30
+    while not subprocess.run(["ps", "-o", "state=", "-p", str(process.pid)], capture_output=True).stdout.strip().startswith((b"T", b"Z")):
+        assert time.monotonic() < deadline
+        time.sleep(.005)
+    try:
+        yield
+    finally:
+        process.send_signal(signal.SIGCONT)
+
+
+def moved():
+    """A folder is moved or replaced during a repair. The new file must not appear beside other files than the ones that were checked."""
+    problems = []
+    master, fix = bmx("v-atom", "dnxhd", "1237", "25", (1, 1), (), "01:00:00:00", (), "avid")
+    stems = sorted(WORK.glob("v-atom-master_a*.mxf"))
+    assert len(stems) == 2
+    whole = bmx("v-op1a", "dnxhd", "1237", "25", (1,))[0]
+    sound = wave("v-fix.wav", 1, "25", 4, seed=81)
+    mov_master, mov_fix = ffmpeg("v-mov", "prores", "hq", sound=(2,), muxer="mov")
+
+    def changed_stem(folder):
+        with (folder / stems[1].name).open("r+b") as file:
+            file.seek(60000)
+            file.write(b"changed")
+
+    def attempt(command, role, how, *, after=None, back=False):
+        """Run one command and swap one of its folders after it has started to write."""
+        name = f"{command}: {role} folder {how}" + (", then put back" if back else f", {after.__name__.replace('_', ' ')}" if after else ", same contents")
+        for _ in range(40):
+            place = WORK / "v"
+            shutil.rmtree(place, ignore_errors=True)
+            if command == "audio":
+                readers = ([whole], sound)
+            elif command == "splice-many":
+                readers = ([mov_master], mov_fix)
+            else:
+                readers = ([master, *stems], fix)
+            contents = {"master": readers[0], "fix": [readers[1]], "output": []}
+            folders = {each: place / each for each in contents}
+
+            def fill(folder, files):
+                folder.mkdir(parents=True)
+                for file in files:
+                    shutil.copyfile(file, folder / file.name)
+
+            for each, files in contents.items():
+                linked_folder = how == "link pointed elsewhere" and each == role
+                fill(place / f"{each}-real" if linked_folder else folders[each], files)
+                if linked_folder:
+                    folder_link(folders[each], place / f"{each}-real")
+            a, b, output = folders["master"] / contents["master"][0].name, folders["fix"] / contents["fix"][0].name, folders["output"] / ("new.mov" if command == "splice-many" else "new.mxf")
+            recipe = place / "recipe.json"
+            if command == "apply":
+                recipe.write_bytes(ok(CLI, "plan", a, b, 9, 14, 2))
+                args = ("apply", recipe, output)
+            elif command == "splice-many":
+                recipe.write_text(json.dumps([
+                    {"kind": "picture", "donor": str(b), "first": first,
+                     "end": end, "donor_first": source}
+                    for first, end, source in [(3, 5, 0), (9, 12, 2)]
+                ]))
+                args = ("splice-many", a, recipe, output)
+            else:
+                args = ("audio", "-i", a, "-audio", b, "-map-a", "1.1=1.1", "-at-sample", 1000, output)
+            process = subprocess.Popen([str(x) for x in (CLI, *args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 60
+            while process.poll() is None and not any(entry.name.startswith(".media-patch-") for entry in os.scandir(folders["output"])):
+                if time.monotonic() >= deadline:
+                    process.kill()
+                    process.communicate(timeout=10)
+                    raise AssertionError((name, "timed out waiting for staging"))
+            blocked = False
+            if process.poll() is None:
+                with paused(process):
+                    late = output.exists()
+                    if not late:
+                        folder, old = folders[role], place / f"{role}-old"
+                        if how == "link pointed elsewhere":
+                            folder.rmdir() if os.name == "nt" else folder.unlink()
+                            fill(place / f"{role}-new", contents[role])
+                            if after:
+                                after(place / f"{role}-new")
+                            folder_link(folder, place / f"{role}-{'real' if back else 'new'}")
+                        else:
+                            try:
+                                folder.rename(old)
+                            except PermissionError:
+                                blocked = True  # Windows protects the folder of an open file
+                            if back and not blocked:
+                                old.rename(folder)
+                            elif not blocked:
+                                fill(folder, contents[role])
+                                if after:
+                                    after(folder)
+            else:
+                late = True
+            text = b"".join(process.communicate(timeout=120)).decode(errors="replace").strip()
+            if not late:
+                break
+        else:
+            raise AssertionError((name, "every repair finished before it could be stopped"))
+        written = [path for path in place.rglob(output.name)]
+        left = [path for path in place.rglob(".media-patch-*")]
+        if blocked or back:
+            good = process.returncode == 0 and written and not left
+        else:
+            good = process.returncode > 0 and "moved or replaced" in text and "layout" not in text and not written and not left
+        print("PASS" if good else "FAIL", name + ":", "the system refused the move" if blocked else "", f"exit {process.returncode},",
+              "a new file," if written else "no new file,", (text.splitlines() or [""])[0][:230], flush=True)
+        problems.extend([] if good else [name])
+
+    def missing_stem(folder):
+        (folder / stems[1].name).unlink()
+
+    for how in ("replaced", "link pointed elsewhere"):
+        attempt("apply", "master", how, after=changed_stem)
+        attempt("apply", "master", how, after=missing_stem)
+        for command in ("apply", "splice-many", "audio"):
+            attempt(command, "fix", how)
+            attempt(command, "output", how)
+            attempt(command, "master", how, back=True)
+        attempt("audio", "master", how)
+        attempt("splice-many", "master", how)
+    shutil.rmtree(WORK / "v")
+    assert not problems, problems
+
+
 # Refusals ------------------------------------------------------------------------------------
 
 def clear_transform(source, target, chosen=lambda unit, row: True):
@@ -1053,7 +1207,7 @@ def main():
         results = [attempt(*layout) for layout in LAYOUTS[GROUP]]
         print(f"{sum(results)} of {len(results)} layouts passed in {GROUP}")
         sys.exit(0 if all(results) else 1)
-    {"sound": sound, "real": real, "atom": atom, "linked": linked, "refusals": refusals, "forged": forged, "commands": commands}[GROUP]()
+    {"sound": sound, "real": real, "atom": atom, "linked": linked, "moved": moved, "refusals": refusals, "forged": forged, "commands": commands}[GROUP]()
 
 
 if __name__ == "__main__":
