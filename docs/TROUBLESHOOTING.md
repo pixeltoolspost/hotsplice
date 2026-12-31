@@ -67,6 +67,8 @@ If the settings look the same and it's still refused, export the fix from the ap
 | --- | --- |
 | `Couldn't open the donor. Check the file path and permissions.` | The name or folder is wrong. Run `ls` on Mac or Linux, or `dir` on Windows, to see what's in the folder you're in. |
 | `Hot/Splice could not open master.mov. Check that it exists and that you can read it, then select it again.` | The same problem, with the file named. |
+| `master.mov was moved or replaced while Hot/Splice was using it.` | The file, or a folder it's in, was moved, renamed or replaced during the repair. No new movie was saved. Put it back, or make a new plan from the new files. |
+| `The output folder was moved or replaced while Hot/Splice was working` | No new movie was saved. Leave the output folder where it is until the repair has finished. |
 | `Reason: unsupported QuickTime brand.` | Usually an MP4. Hot/Splice doesn't work with [MP4 or MKV files](LIMITS.md#what-it-wont-do). |
 | `expected supported ProRes video description` | The MOV holds a kind of video Hot/Splice doesn't work with, such as H.264 or HEVC. See [formats](FORMATS.md). |
 | `This DNxHD type stores a narrower picture. Hot/Splice doesn't support it in a MOV.` | See the [DNxHD types that are refused](FORMATS.md#files-from-editing-apps). |
