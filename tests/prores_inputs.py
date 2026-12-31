@@ -185,8 +185,8 @@ for index, name in enumerate(("picture", "sound", "timecode")):
 short = with_duration("short-sound.mov", base, (fields["tkhd"][1], fields["elst"][1]), 48047)
 assert "The track header duration differs from its sample timing" in refusal("describe", short)
 flags = bytearray(base)
-flags[fields["tkhd"][0] - 17] |= 8
-flagged = work / "aspect-flag.mov"
+flags[fields["tkhd"][0] - 17] |= 0x10
+flagged = work / "reserved-flag.mov"
 flagged.write_bytes(flags)
 assert "Reason: unsupported track header. In your editing app, export" in refusal("describe", flagged)
 assert "can't use this master. Reason: unsupported track header. In your editing app, export" in refusal(

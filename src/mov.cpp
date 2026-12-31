@@ -741,7 +741,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         throw std::runtime_error(std::string("The ")+names[kind]+" track runs past the end of the movie. "
                                  "Export the movie again so its tracks end together.");
     }
-    const bool poster=u32(tkhd,0)&8;
+    // QuickTime defines the low four bits as enabled, in movie, in preview and in poster.
     require(!(u32(tkhd,0)&0x00fffff0u) &&
             (kind==Opaque || (!u16(tkhd,32+tkhd_extra) && (kind==Audio || !u16(tkhd,34+tkhd_extra)))),
             "unsupported track header");
@@ -832,9 +832,6 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         t.description.assign(sd.begin()+8, sd.end());
         check_description(t.description,kind,t);
     }
-    // Bit 3 is QuickTime's track-in-poster flag, which its DNx and CineForm movies set. Other writers use the bit
-    // to say the track size is only an aspect ratio, so other picture formats keep refusing it.
-    require(!poster || kind!=Video || t.picture.is_dnx() || t.picture.is_cineform(),"unsupported track header");
     // The picture format is known only after the sample description is read.
     allow(tbl.children,kind==Opaque ? " stsd stts stsc stsz stco co64 stss ctts sdtp sgpd sbgp " :
                         kind==Video && !t.picture.is_prores() ? " stsd stts stsc stsz stco co64 stss ctts sdtp " :
