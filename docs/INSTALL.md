@@ -2,9 +2,57 @@
 
 **Want to use it with Claude?** Follow [Set up Hot/Splice with Claude](CLAUDE-SETUP.md) instead. It includes the install, and you can skip the terminal steps on this page.
 
-Start with [Mac](#mac), [Windows](#windows) or [Linux](#linux). Each section takes you from the download to a working `hotsplice` command. When that works, [make your first fix](FIRST-FIX.md) with practice files, or connect it to [Codex or another AI tool](AGENT-SETUP.md).
+## The quick way
 
-Some steps ask you to type a command in a terminal. Copy each one exactly and press Return.
+Paste one line. It downloads Hot/Splice, checks the download, installs it for your account and lets you type `hotsplice`. It doesn't need an administrator password.
+
+**Mac:** press Command-Space, type `terminal` and press Return. Copy this line, paste it into the window and press Return.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.sh | sh
+```
+
+**Windows:** open **Start**, type `powershell` and press Enter. Copy this line, paste it into the window and press Enter.
+
+```powershell
+irm https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.ps1 | iex
+```
+
+**Linux:** open a terminal and use the Mac line.
+
+**You should see** `Hot/Splice 0.10.2 is ready.` Open a new window, type `hotsplice` and press Return. Next, [make your first fix](FIRST-FIX.md) with practice files.
+
+Your Mac may warn you about pasting into Terminal. Click **Paste Anyway** only if the line starts with `curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/`.
+
+If you have Claude Code or Codex, setup offers to connect it to a new `Hot-Splice` folder in **Movies** on a Mac, or **Videos** on Windows and Linux. Read the list of settings, then type the code it shows, or press Return to skip.
+
+You can read the script before you run it: [Mac and Linux](../setup.sh) or [Windows](../setup.ps1).
+
+## Fix or remove Hot/Splice
+
+**Repair or update:** paste the same line you used to install. It replaces Hot/Splice with a fresh copy and keeps your settings.
+
+**Uninstall:** paste this. It removes Hot/Splice, its `hotsplice` command, the AI tool settings it added and its approval history. Your movies and your other settings stay.
+
+Mac or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.sh | sh -s -- --remove
+```
+
+Windows:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.ps1))) -Remove
+```
+
+If you added Hot/Splice to the Claude app, also remove it on Claude's **Extensions** page.
+
+This covers the `Hot-Splice` folder that setup connects. If you connected an AI tool to other folders, [disconnect those first](AGENT-SETUP.md#uninstall).
+
+## Install it by hand
+
+Use these steps if you'd rather not paste a line, or if you want Hot/Splice in a different folder: [Mac](#mac), [Windows](#windows) or [Linux](#linux).
 
 Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery. [Read the full notice](../NOTICE).
 
@@ -146,6 +194,9 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 | `command not found: hotsplice`, or Windows says `hotsplice` isn't recognized | Open a new terminal window. If that doesn't help, repeat the PATH step for your system. On Windows, check that the folder in Path has `hotsplice.exe` directly inside it. |
 | The checksum says `FAILED` or doesn't match | Delete the file and download it again. Don't open it. |
 | `no file was verified` | The download and `SHA256SUMS` aren't in the same folder, or the file was renamed. Move them together and use the original name. |
+| **Setup stopped. The download is damaged** or **The download didn't finish** | Nothing was installed. Check your connection and paste the line again. |
+| **Setup stopped. Hot/Splice is in use** | Quit Hot/Splice and any AI tool connected to it, then paste the line again. |
+| Mac: **Possible malware, Paste blocked** | Click **Paste Anyway** only if the line starts with `curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/`. |
 | Mac: **Drag Hot/Splice into Applications, open that copy, and try again** | You opened the app from the DMG. Drag it to Applications and open it from there. |
 | Mac or Linux: **Move the existing …** | A different program or an older copy already uses that name. Move the file it names, then try again. |
 | Linux: `version 'GLIBC_2.38'` or `'GLIBCXX_3.4.32' not found` | Your system is older than the build supports. Use a newer release, such as Ubuntu 24.04, or [build from source](#build-from-source). |
