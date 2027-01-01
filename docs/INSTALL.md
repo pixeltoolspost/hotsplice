@@ -90,7 +90,7 @@ Hot/Splice™ doesn't need FFmpeg or any other program to make a fix. The option
 
    The first line should be `Hot/Splice 0.10.2`. Next, [make your first fix](FIRST-FIX.md) with practice files.
 
-   ![Two Terminal windows. The first says terminal commands are ready. In the second, hotsplice --version prints Hot/Splice 0.10.0 and the license notice.](art/mac-terminal-commands.png)
+   ![Two Terminal windows. The first says terminal commands are ready. In the second, hotsplice --version prints Hot/Splice 0.10.2 and the license notice.](art/mac-terminal-commands.png)
 
 If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` to its PATH.
 
@@ -126,7 +126,7 @@ If you use another shell, add `/Applications/Hot-Splice.app/Contents/Resources` 
 
    The same steps in PowerShell:
 
-   ![PowerShell extracts the ZIP to C:\Tools, renames the folder to Hotsplice, opens it and runs hotsplice.exe --version. It prints Hot/Splice 0.10.0 and the license notice.](art/windows-first-run.png)
+   ![PowerShell extracts the ZIP to C:\Tools, renames the folder to Hotsplice, opens it and runs hotsplice.exe --version. It prints Hot/Splice 0.10.2 and the license notice.](art/windows-first-run.png)
 
 **Update:** close Hot/Splice and your AI tools. Delete the contents of the old folder, then move the new files into it so your PATH still works. If you use the AI tools and have 0.9.0, [read this first](../SECURITY.md#fixed-in-0100).
 

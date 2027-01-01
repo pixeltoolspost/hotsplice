@@ -8,7 +8,7 @@ The [original frames](https://studio.blender.org/projects/spring/gallery/) (Fram
 
 `replace-one-frame.gif` uses the *Spring* still of frame 4336. PixelTools cropped it, repeated it as a film strip, added a "Media Offline" frame and animated it. The credit is in the picture. Keep it there.
 
-These three pictures are drawn from recorded terminal sessions with the 0.10.0 release files. They are not screenshots of an app window. The program output is unedited. Headings, the footer and the blue tint on typed text were added.
+These three pictures are drawn from recorded terminal sessions with the release files: 0.10.2 for Mac and Windows, 0.10.0 for the Claude approval. They are not screenshots of an app window. The program output is unedited. Headings, the footer and the blue tint on typed text were added.
 
 - `mac-terminal-commands.png`: the command that **Enable Terminal Commands** runs, then `hotsplice --version` in a new shell. Recorded on macOS 26 with a temporary home folder and a short prompt.
 - `windows-first-run.png`: the ZIP extracted in PowerShell, then `hotsplice.exe --version`. Recorded on Windows 11.
