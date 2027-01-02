@@ -12,6 +12,8 @@ To use Hot/Splice yourself:
 2. [Make your first fix](FIRST-FIX.md) with practice files. No footage or terminal experience needed.
 3. [Export a fix that matches your master](MATCH-YOUR-EXPORT.md) from DaVinci Resolve, Premiere Pro, Media Composer or Final Cut Pro.
 
+**Already using the desktop app?** [Make a repair and check for updates](DESKTOP-GUIDE.md).
+
 ## Do a job
 
 | You want to | Read |
