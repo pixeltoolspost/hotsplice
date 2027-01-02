@@ -4,11 +4,11 @@
 #include <cstdint>
 
 namespace patch {
-enum class PictureCodec { ProRes, DnxHD, DnxHR, CineForm };
+enum class PictureCodec { ProRes, DnxHD, DnxHR, CineForm, H264, H265, Mpeg2, AvcIntra, Jpeg2000 };
 // VC-3 4:4:4 can permit a colour transform in its header and then flag it in each macroblock. FFmpeg flags
 // every macroblock and stores YCbCr. Resolve flags none and stores RGB, which is AdaptiveRgb444. Rgb444
 // is RGB whose header doesn't permit the transform.
-enum class PictureChroma { Yuv422, Yuv444, Rgb444, AdaptiveRgb444 };
+enum class PictureChroma { Yuv420, Yuv422, Yuv444, Rgb444, AdaptiveRgb444 };
 enum class PictureScan { Progressive, TopFieldFirst, BottomFieldFirst };
 
 struct PictureFacts {
@@ -28,10 +28,12 @@ struct PictureFacts {
     bool frame_height_label{}; // DNxHD fields labelled with the height of the whole frame
 
     bool is_rgb() const { return chroma==PictureChroma::Rgb444 || chroma==PictureChroma::AdaptiveRgb444; }
-    bool is_444() const { return chroma!=PictureChroma::Yuv422; }
+    bool is_444() const { return chroma==PictureChroma::Yuv444 || is_rgb(); }
     bool is_prores() const { return codec==PictureCodec::ProRes; }
     bool is_dnx() const { return codec==PictureCodec::DnxHD || codec==PictureCodec::DnxHR; }
     bool is_cineform() const { return codec==PictureCodec::CineForm; }
+    // Codecs whose pictures can depend on each other.
+    bool is_h26x() const { return codec==PictureCodec::H264 || codec==PictureCodec::H265; }
     bool operator==(const PictureFacts&) const = default;
 };
 }

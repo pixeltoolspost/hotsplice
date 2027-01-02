@@ -109,7 +109,23 @@ DONOR_REFUSALS = {
     "master_rejected": "Hot/Splice could not read the master as a compatible movie.",
     "donor_rejected": "Hot/Splice could not read the donor as a compatible movie.",
 }
-MOVIE_NAMES = {"QuickTime MOV": (".mov", ".qt"), "MXF": (".mxf",)}
+MOVIE_NAMES = {"QuickTime MOV": (".mov", ".qt"), "MP4": (".mp4", ".m4v"), "MXF": (".mxf",)}
+# Sample entries whose pictures depend on each other, with the deepest pictures Hot/Splice accepts.
+DEPENDENT_PICTURES = {"avc1": ("H.264", 10), "hvc1": ("H.265", 12), "hev1": ("H.265", 12)}
+
+# MXF codecs whose stored pictures are compared without decoding, with their bit depths and color sampling.
+D10_MXF = {f"D-10 / IMX {rate}": ((8,), ("4:2:2",)) for rate in (30, 40, 50)}
+UNDECODED_MXF = {**D10_MXF, "MPEG-2": ((8,), ("4:2:0", "4:2:2")), "AVC-Intra 50": ((10,), ("4:2:0",)),
+                 "AVC-Intra 100": ((10,), ("4:2:2",)), "AVC-Intra 200": ((10,), ("4:2:2",)),
+                 "AVC-Intra 300": ((10,), ("4:2:2",)), "AVC-Intra 480": ((10,), ("4:2:2",)),
+                 "AVC-Intra (XAVC-I 250 Mb/s)": ((10,), ("4:2:2",)),
+                 "JPEG 2000": ((8, 10, 12, 16), ("4:2:0", "4:2:2", "4:4:4", "RGB 4:4:4"))}
+
+
+def undecoded(picture):
+    """Whether Hot/Splice has no decoder for these pictures."""
+    return picture.get("sample_entry") in DEPENDENT_PICTURES or (
+        picture.get("container") == "MXF OP1a" and picture.get("codec") in UNDECODED_MXF)
 
 
 def levels_refusal(warning):
@@ -125,6 +141,12 @@ PHASES = {1: "Preparing inputs", 2: "Writing the new master", 3: "Verifying the 
 
 
 def valid_picture_contract(picture):
+    if picture.get("sample_entry") in DEPENDENT_PICTURES:
+        codec, deepest = DEPENDENT_PICTURES[picture["sample_entry"]]
+        depth = picture.get("bit_depth")
+        return (picture.get("codec") == codec and type(depth) is int and 8 <= depth <= deepest
+                and picture.get("chroma") in ("4:2:0", "4:2:2", "4:4:4") and picture.get("alpha") is False
+                and not {"cid", "container_bit_depth", "pixel_format"} & picture.keys())
     if picture.get("sample_entry") == "CFHD":
         depth, chroma = picture.get("bit_depth"), picture.get("chroma")
         alpha, pixel = picture.get("alpha"), picture.get("pixel_format")
@@ -138,6 +160,91 @@ def valid_picture_contract(picture):
                  or (picture["bit_depth"], picture["container_bit_depth"]) in ((8, 12), (10, 12), (12, 10))))
 
 
+def valid_movie_picture(picture):
+    """Only H.264 and H.265 plans can come from an MP4."""
+    containers = ("QuickTime MOV", "MP4") if picture.get("sample_entry") in DEPENDENT_PICTURES else ("QuickTime MOV",)
+    return picture.get("container") in containers and valid_picture_contract(picture)
+
+
+def verification_scope(body, adjacent):
+    """Say what the check covers. Some pictures are compared without decoding them."""
+    plan = body["native"]["result"]
+    picture = plan.get("picture") or {}
+    if (picture.get("codec") in D10_MXF and plan.get("version") == 4 and "picture_check" not in body
+            and all(edit["kind"] == "audio" for edit in plan["edits"])):
+        return "Picture copied unchanged. Verify the routed and retained sound."
+    if undecoded(picture):
+        if "picture_check" in body:
+            return (f"Every coded picture, its order and its time. {body['picture_check']['decoder']} also decodes and "
+                    "compares every picture. Play both cuts yourself too.")
+        return (f"Every coded picture, its order and its time. Hot/Splice can't decode {picture['codec']}, "
+                "so play both cuts yourself.")
+    return "Every picture" if body["full_decode"] else adjacent
+
+
+def picture_checker(choice, root):
+    """Find the decoder for the optional picture check. The plan holds on to the exact program."""
+    if choice == "none":
+        return None
+    if choice == "apple":
+        return {"option": "apple"}
+    program = find_executable("ffmpeg", root, native_cli=True)
+    # Desktop apps don't get the terminal's PATH.
+    for folder in ("/opt/homebrew/bin", "/usr/local/bin") if sys.platform == "darwin" and not program else ():
+        try:
+            program = program or external_executable(Path(folder) / "ffmpeg", root)
+        except Refusal:
+            continue
+    if not program:
+        raise Refusal("picture_check_unavailable", "FFmpeg wasn't found, so nothing was planned. Install it outside your media folder, "
+                      "then retry with the installed FFmpeg.")
+    return {"option": str(program), "sha256": file_digest(program)}
+
+
+def file_digest(path):
+    with Path(path).open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def valid_picture_check(check):
+    """The approval text shows these values, so they have to be plain and complete."""
+    if (not isinstance(check, dict) or not isinstance(check.get("version"), str)
+            or not re.fullmatch(r"[\x20-\x7e]{1,64}", check["version"])):
+        return False
+    if check.get("option") == "apple":
+        return check.keys() == {"option", "decoder", "version"} and check["decoder"] == "Apple's decoder"
+    return (check.keys() == {"option", "decoder", "version", "sha256"} and check["decoder"] == "FFmpeg"
+            and all(isinstance(check[key], str) for key in ("option", "sha256")) and Path(check["option"]).is_absolute())
+
+
+def valid_levels_check(check):
+    if not isinstance(check, dict) or any(type(check.get(key)) is not int for key in ("checked", "inserted")):
+        return False
+    checked, inserted = check["checked"], check["inserted"]
+    expected = "none" if checked == 0 else "all" if checked == inserted else "sample"
+    return 0 <= checked <= inserted and inserted > 0 and check.get("coverage") == expected
+
+
+def check_options(full_decode, check, all_levels=False):
+    """The decode options for one Hot/Splice command. A changed decoder needs a new approval."""
+    if check and "sha256" in check:
+        try:
+            same = file_digest(check["option"]) == check["sha256"]
+        except OSError:
+            same = False
+        if not same:
+            raise Refusal("plan_changed", "The FFmpeg used to create this plan changed. Create a fresh plan.")
+    return (["--full-decode"] * bool(full_decode) + ["--all-levels"] * bool(all_levels)
+            + (["--picture-check", check["option"]] if check else []))
+
+
+def show_verification(body, adjacent):
+    print("Verify     " + verification_scope(body, adjacent))
+    if check := body.get("picture_check"):
+        program = f", {shown_path(check['option'])}" if "sha256" in check else ""
+        print(f"Decoder    {check['decoder']} {check['version']}{program}")
+
+
 def valid_plan_format(planned):
     """Accept only plan formats whose picture terms the approval text can state."""
     version, picture = planned.get("version"), planned.get("picture")
@@ -145,8 +252,14 @@ def valid_plan_format(planned):
         return True
     if version not in (3, 5) or planned.get("identity_policy") != "preserve_master" or not isinstance(picture, dict):
         return False
-    if version == 3:
-        return picture.get("container") == "QuickTime MOV" and valid_picture_contract(picture)
+    return valid_movie_picture(picture) if version == 3 else valid_mxf_terms(planned)
+
+
+def valid_mxf_terms(planned):
+    """The picture format, wrapping and linked sound files of an MXF plan."""
+    picture = planned.get("picture")
+    if not isinstance(picture, dict) or planned.get("identity_policy") != "preserve_master":
+        return False
     if (planned.get("picture_repair_support") != "beta"
             or MXF_WRAPPING.get(picture.get("container")) != picture.get("wrapping") or "wrapping" not in picture):
         return False
@@ -157,6 +270,11 @@ def valid_plan_format(planned):
         return False
     if picture.get("codec") in PRORES:
         return "cid" not in picture
+    if picture.get("codec") in UNDECODED_MXF:
+        depths, chromas = UNDECODED_MXF[picture["codec"]]
+        return (picture["container"] == "MXF OP1a" and type(picture.get("bit_depth")) is int and picture["bit_depth"] in depths
+                and picture.get("chroma") in chromas and picture.get("alpha") is False
+                and not {"cid", "container_bit_depth", "pixel_format", "sample_entry"} & picture.keys())
     cid = picture.get("cid")
     if "container_bit_depth" in picture and (type(cid) is not int or cid < 1272
                                              or (picture.get("bit_depth"), picture["container_bit_depth"]) != (8, 12)):
@@ -188,6 +306,8 @@ def donor_refusal(detail):
     advice = DONOR_REFUSALS.get(code, "The donor did not match the master. Check the returned render settings.")
     if not isinstance(reason, str) or not reason:
         return advice
+    if code not in DONOR_REFUSALS and reason[0].isupper():
+        return sentence(reason)
     if code.endswith("_rejected"):
         return f"{advice} Reason: {sentence(reason)}"
     if code.endswith("_mismatch"):
@@ -238,7 +358,7 @@ METADATA_LABELS = {
     "camera_make": "Camera make", "camera_model": "Camera model", "camera_identifier": "Camera ID",
     "lens": "Lens", "reel": "Reel", "scene": "Scene", "take": "Take", "vendor": "Vendor",
     "timecode_reel": "Timecode reel", "log_gamut": "Log or gamut", "color_space_tag": "Color space",
-    "dolby_vision": "Dolby Vision", "start_timecode": "Start timecode",
+    "dolby_vision": "Dynamic HDR metadata", "start_timecode": "Start timecode",
     "stored_timecode_counter": "Stored timecode frame count",
     "bitstream_color_primaries": "Picture primaries", "bitstream_color_transfer": "Picture transfer",
     "bitstream_color_matrix": "Picture matrix", "mov_color_primaries": "MOV primaries",
@@ -637,25 +757,40 @@ class Workflow:
             return data
 
     @staticmethod
+    def container(planned):
+        if planned.get("container") == "MXF":
+            return "MXF"
+        return (planned.get("picture") or {}).get("container", "QuickTime MOV")
+
+    @staticmethod
     def check_movie_name(target, container=None):
         """The CLI writes the master's container whatever the name says, so the name has to agree."""
         allowed = MOVIE_NAMES[container] if container else sum(MOVIE_NAMES.values(), ())
         if target.name.startswith(".") or target.suffix.lower() not in allowed:
-            kind = {None: ".mov or .mxf", "MXF": ".mxf"}.get(container, ".mov")
+            kind = MOVIE_NAMES[container][0] if container else ".mov, .mp4 or .mxf"
             raise Refusal("destination_name", f"Name the new movie to match the master, ending in {kind}.")
 
-    def preview(self, plan_text, target, watch):
-        """Check the destination and the picture levels before anyone is asked to approve."""
-        reply = self.native(["_apply-stdin", "--dry-run", target], watch, timeout=DAY,
+    def preview(self, plan_text, target, watch, full_decode, checker, all_levels=False):
+        """Check the destination, the picture levels and the decode requests before anyone is asked to approve."""
+        reply = self.native(["_apply-stdin", "--dry-run", *check_options(full_decode, checker, all_levels), target], watch, timeout=DAY,
                             input_data=plan_text.encode("utf-8"))
         found = reply.get("result")
         if not isinstance(found, dict):
             raise Refusal("cli_response", "Hot/Splice returned no preview. Run doctor and check the CLI build.")
         if found.get("levels_warning"):
             raise Refusal("levels_warning", levels_refusal(found["levels_warning"]), reply)
-        return {key: found[key] for key in ("levels_note",) if found.get(key)}
+        findings = {key: found[key] for key in ("levels_note", "levels_check") if found.get(key)}
+        if "levels_check" in findings and not valid_levels_check(findings["levels_check"]):
+            raise Refusal("cli_response", "Hot/Splice returned invalid levels coverage. Run doctor and check the CLI build.")
+        if checker:
+            requested = found.get("picture_check") or {}
+            findings["picture_check"] = checker | {key: requested.get(key) for key in ("decoder", "version")}
+            if requested.get("status") != "requested" or not valid_picture_check(findings["picture_check"]):
+                raise Refusal("cli_response", "Hot/Splice didn't confirm the picture check. Run doctor and check the CLI build.")
+        return findings
 
-    def plan(self, job, watch, master, donor, first, end, donor_first, destination, full_decode=False):
+    def plan(self, job, watch, master, donor, first, end, donor_first, destination, full_decode=False, picture_check="none",
+             all_levels=False, pse_not_tested=False):
         if first >= end:
             raise Refusal("invalid_range", "The exclusive end frame must be greater than the first frame.")
         m = self.path(master)
@@ -663,8 +798,10 @@ class Workflow:
         target = self.path(destination, output=True)
         self.check_movie_name(target)
         parent = identity(target.parent)
+        checker = picture_checker(picture_check, self.root)
         cli_digest = self.binary_digest()
-        native = self.native(["plan", m, d, first, end, donor_first], watch, timeout=86_400)
+        native = self.native(["plan", *(["--all-levels"] if all_levels else []), *(["--pse-not-tested"] if pse_not_tested else []),
+                              m, d, first, end, donor_first], watch, timeout=86_400)
         if cli_digest != self.binary_digest():
             raise Refusal("plan_changed", "The CLI changed during planning. Create a fresh plan.")
         planned = native.get("result")
@@ -676,8 +813,10 @@ class Workflow:
                 or any(edit.get("kind") != "picture" for edit in planned.get("edits", []))
                 or not isinstance(native.get("plan_text"), str)):
             raise Refusal("cli_plan_schema", "This CLI plan format is not supported. Run doctor with a compatible CLI build.")
-        self.check_movie_name(target, "MXF" if planned["version"] == 5 else "QuickTime MOV")
-        findings = self.preview(native["plan_text"], target, watch)
+        if planned.get("pse_not_tested", False) is not pse_not_tested:
+            raise Refusal("cli_plan_schema", "The native plan disagrees with the requested PSE setting.")
+        self.check_movie_name(target, self.container(planned))
+        findings = self.preview(native["plan_text"], target, watch, full_decode, checker, all_levels)
         if cli_digest != self.binary_digest():
             raise Refusal("plan_changed", "The CLI changed during planning. Create a fresh plan.")
         if self.path(destination, output=True) != target or identity(target.parent) != parent:
@@ -686,16 +825,18 @@ class Workflow:
             raise Refusal("cli_plan_schema", "The saved CLI plan disagrees with the returned plan. Run doctor.")
         fields = {"master": str(m), "donor": str(d), "destination": str(target), "parent": parent,
                   "first": first, "end": end, "donor_first": donor_first, "channels": "retain_all_master",
-                  "full_decode": full_decode, "native": native, "cli": str(self.cli),
+                  "full_decode": full_decode, "all_levels": all_levels, "native": native, "cli": str(self.cli),
                   "cli_sha256": cli_digest, **findings}
         self.save_plan(job, fields)
 
-    def plan_many(self, job, watch, master, fixes, destination, full_decode=False):
+    def plan_many(self, job, watch, master, fixes, destination, full_decode=False, picture_check="none",
+                  all_levels=False, pse_not_tested=False):
         m = self.path(master)
         manifest = self.path(fixes)
         target = self.path(destination, output=True)
         self.check_movie_name(target)
         parent = identity(target.parent)
+        checker = picture_checker(picture_check, self.root)
         cli_digest = self.binary_digest()
 
         try:
@@ -718,15 +859,18 @@ class Workflow:
             raise Refusal("invalid_fix_list", str(exc)) from exc
         except (ValueError, RecursionError) as exc:
             raise Refusal("invalid_fix_list", "Use a JSON array of 2 to 32 fixes with donor paths inside the workspace.") from exc
-        native = self.native(["_plan-many-stdin", m], watch, timeout=86_400, input_data=recipe)
+        native = self.native(["_plan-many-stdin", *(["--all-levels"] if all_levels else []),
+                              *(["--pse-not-tested"] if pse_not_tested else []), m], watch, timeout=86_400, input_data=recipe)
         fields = {"master": str(m), "donors": [edit["donor"] for edit in edits],
-                  "destination": str(target), "parent": parent, "full_decode": full_decode,
+                  "destination": str(target), "parent": parent, "full_decode": full_decode, "all_levels": all_levels,
                   "native": native, "cli": str(self.cli), "cli_sha256": cli_digest}
         planned = self.multi_plan(fields)
         if encode(planned) != encode(native.get("result")):
             raise Refusal("cli_plan_schema", "The saved CLI plan disagrees with the returned plan. Run doctor.")
-        self.check_movie_name(target, "QuickTime MOV")
-        fields.update(self.preview(native["plan_text"], target, watch))
+        if planned.get("pse_not_tested", False) is not pse_not_tested:
+            raise Refusal("cli_plan_schema", "The native plan disagrees with the requested PSE setting.")
+        self.check_movie_name(target, self.container(planned))
+        fields.update(self.preview(native["plan_text"], target, watch, full_decode, checker, all_levels))
         if cli_digest != self.binary_digest():
             raise Refusal("plan_changed", "The CLI changed during planning. Create a fresh plan.")
         if self.path(destination, output=True) != target or identity(target.parent) != parent:
@@ -747,8 +891,11 @@ class Workflow:
                                for edit, donor in zip(edits, body["donors"], strict=True))):
                 raise ValueError
             picture = native.get("picture")  # ProRes plans have no separate picture terms.
-            if picture is not None and (native.get("identity_policy") != "preserve_master"
-                                        or picture.get("container") != "QuickTime MOV" or not valid_picture_contract(picture)):
+            if native.get("container") == "MXF":
+                if not valid_mxf_terms(native):
+                    raise ValueError
+            elif picture is not None and (native.get("identity_policy") != "preserve_master"
+                                        or not valid_movie_picture(picture)):
                 raise ValueError
             return native
         except (AttributeError, KeyError, ValueError, TypeError) as exc:
@@ -779,8 +926,11 @@ class Workflow:
                       "message": ("Run the command in your local terminal to review the plan and open system approval."
                                   if self.approval else
                                   "Review the plan in a separate local terminal before applying it.")}
-            if "levels_note" in fields:
-                public["levels_note"] = fields["levels_note"]
+            for key in ("levels_note", "levels_check"):
+                if key in fields:
+                    public[key] = fields[key]
+            if "picture_check" in fields:
+                public["picture_check"] = {key: fields["picture_check"][key] for key in ("decoder", "version")}
             self.complete(db, job, public)
 
     def public_result(self, native):
@@ -788,7 +938,7 @@ class Workflow:
 
         def paths(value):
             if isinstance(value, dict):
-                return {key: (relative(item) if key == "path" and isinstance(item, str) else paths(item))
+                return {key: (relative(item) if key in ("path", "program", "saved_path") and isinstance(item, str) else paths(item))
                         for key, item in value.items()}
             if isinstance(value, list):
                 return [paths(item) for item in value]
@@ -808,10 +958,9 @@ class Workflow:
                    (encode(result), time.time(), job))
 
     def binary_digest(self):
-        with self.checked_cli().open("rb") as file:
-            return hashlib.file_digest(file, "sha256").hexdigest()
+        return file_digest(self.checked_cli())
 
-    def get_plan(self, db, plan_id, *, verify=False):
+    def get_plan(self, db, plan_id, *, verify=False, archive=False):
         row = db.execute("SELECT * FROM plans WHERE id = ?", (handle(plan_id, "plan"),)).fetchone()
         now = time.time()
         if row is None or not 0 < row["created"] <= now:
@@ -835,13 +984,17 @@ class Workflow:
                 raise ValueError
             if not isinstance(body["native"]["plan_text"], str):
                 raise ValueError
-            if not isinstance(body.get("levels_note", ""), str):
+            if type(body.get("all_levels", False)) is not bool or not isinstance(body.get("levels_note", ""), str):
+                raise ValueError
+            if "levels_check" in body and not valid_levels_check(body["levels_check"]):
+                raise ValueError
+            if "picture_check" in body and not valid_picture_check(body["picture_check"]):
                 raise ValueError
             if "donors" in body:
                 self.multi_plan(body)
         except (KeyError, TypeError, ValueError) as exc:
             raise Refusal("plan_damaged", "The saved plan is damaged. Create a fresh plan.") from exc
-        if body["cli"] != str(self.cli) or body["cli_sha256"] != self.binary_digest():
+        if not archive and (body["cli"] != str(self.cli) or body["cli_sha256"] != self.binary_digest()):
             raise Refusal("plan_changed", "The CLI used to create this plan changed. Create a fresh plan.")
         return row, body
 
@@ -911,6 +1064,8 @@ class Workflow:
         if identity(self.path(body["destination"], output=True).parent) != body["parent"]:
             raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
         show_metadata(load_json(body["native"]["plan_text"]))
+        if coverage := body.get("levels_check"):
+            print(f"Levels     Examined {coverage['checked']} of {coverage['inserted']} inserted pictures.", flush=True)
         if self.approval:
             if "donors" in body:
                 self.show_multi_preview(body)
@@ -945,16 +1100,7 @@ class Workflow:
                     print(f"HDR        MaxCLL {picture['max_content_light_level']} and MaxFALL "
                           f"{picture['max_frame_average_light_level']} describe the old picture. The fix isn't measured.")
             elif native.get("version") == 5:
-                picture = native["picture"]
-                encoding = f", CID {picture['cid']}, {picture['bit_depth']}-bit" if "cid" in picture else ""
-                encoding += " (MXF label says 12-bit)" if "container_bit_depth" in picture else ""
-                print(f"Format     {picture['codec']!r}, {picture['container']}{encoding}")
-                print("Identity   Preserve the master movie identity")
-                if picture.get("chroma") in ("RGB 4:4:4", "YCbCr 4:4:4"):
-                    print(f"Color      {picture['chroma']}")
-                if native.get("linked_files"):
-                    print(f"Sound      Linked files kept as they are: {len(native['linked_files'])}")
-                print("Support    Check the result in your editing system before delivery.")
+                self.show_mxf_format(native)
             for edit in native.get("edits", []):
                 if "first_timecode" in edit and "last_timecode" in edit:
                     print(f"Timecode   {edit['first_timecode']} to {edit['last_timecode']} (inclusive)")
@@ -964,7 +1110,7 @@ class Workflow:
         warning = body["native"]["result"].get("master_timecode_warning")
         if warning:
             print(f"Warning    {warning!r}")
-        print("Verify     " + ("Every picture" if body["full_decode"] else "Patch and adjacent pictures"))
+        show_verification(body, "Patch and adjacent pictures")
         print("Verification shows what was copied. It can't show that the fix is right or that the file meets a delivery spec. "
               "Approve only what you have reviewed yourself. Keep your original master and check the new file before delivery.")
         if "levels_note" in body:
@@ -982,19 +1128,37 @@ class Workflow:
 
     @staticmethod
     def show_mov_format(picture):
-        encoding = picture.get("pixel_format", picture["chroma"]) if picture["sample_entry"] == "CFHD" else f"CID {picture['cid']}"
+        encoding = f"CID {picture['cid']}" if "cid" in picture else picture.get("pixel_format", picture["chroma"])
         label = f" (MOV label says {picture['container_bit_depth']}-bit)" if "container_bit_depth" in picture else ""
-        print(f"Format     {picture['codec']!r}, QuickTime MOV, {encoding}, {picture['bit_depth']}-bit{label}")
+        print(f"Format     {picture['codec']!r}, {picture['container']}, {encoding}, {picture['bit_depth']}-bit{label}")
         print("Identity   Preserve the master movie identity")
         if picture.get("chroma") in ("RGB 4:4:4", "YCbCr 4:4:4"):
             print(f"Color      {picture['chroma']}")
-        if picture["sample_entry"] == "CFHD":
+        if picture["sample_entry"] == "CFHD" or picture["sample_entry"] in DEPENDENT_PICTURES:
             print("Support    Check the result in your editing system before delivery.")
+
+    @staticmethod
+    def show_mxf_format(native):
+        picture = native["picture"]
+        encoding = f", CID {picture['cid']}, {picture['bit_depth']}-bit" if "cid" in picture else ""
+        encoding = f", {picture['chroma']}, {picture['bit_depth']}-bit" if undecoded(picture) else encoding
+        encoding += " (MXF label says 12-bit)" if "container_bit_depth" in picture else ""
+        print(f"Format     {picture['codec']!r}, {picture['container']}{encoding}")
+        print("Identity   Preserve the master movie identity")
+        if picture.get("chroma") in ("RGB 4:4:4", "YCbCr 4:4:4"):
+            print(f"Color      {picture['chroma']}")
+        if native.get("pse_not_tested"):
+            print("PSE        Mark the output result Not tested. Run PSE on the repaired programme.")
+        if native.get("linked_files"):
+            print(f"Sound      Linked files kept as they are: {len(native['linked_files'])}")
+        print("Support    Check the result in your editing system before delivery.")
 
     def show_multi_preview(self, body):
         native = self.multi_plan(body)
         picture = native.get("picture") or {}
-        if picture and any(edit["kind"] == "picture" for edit in native["edits"]):
+        if native.get("container") == "MXF":
+            self.show_mxf_format(native)
+        elif picture and any(edit["kind"] == "picture" for edit in native["edits"]):
             self.show_mov_format(picture)
         if any(edit["kind"] == "picture" for edit in native["edits"]) and picture.get("max_content_light_level"):
             print(f"HDR        MaxCLL {picture['max_content_light_level']} and MaxFALL "
@@ -1029,13 +1193,33 @@ class Workflow:
                 raise Refusal("plan_changed", "The plan changed during review. Create a fresh plan.")
             db.execute("UPDATE plans SET state='approved', approved=?, receipt=? WHERE id=?", (stamp, receipt, plan_id))
 
+    def archive_paths(self, body, request):
+        originals = (body["master"], *body.get("donors", [body.get("donor")]))
+        remap = request["source_map"]
+        names = {str(Path(path).relative_to(self.root)): path for path in originals}
+        if remap.keys() - names.keys():
+            raise Refusal("invalid_path", "Use original workspace-relative plan paths as source map keys.")
+        mapping = {}
+        for name, original in names.items():
+            current = str(self.path(remap.get(name, original)))
+            if current != original:
+                mapping[original] = current
+        if len(encode(mapping).encode("utf-8")) > 65536:
+            raise Refusal("invalid_path", "Use shorter paths for the archive source map.")
+        return self.path(request["output"]), mapping
+
     def submit(self, kind, plan_id="", request=None):
         now = time.time()
         job = secrets.token_hex(16)
         with self.transaction() as db:
             self.expire_jobs(db, now)
             if kind != "plan":
-                row, body = self.get_plan(db, plan_id, verify=kind == "verify")
+                archive = kind == "verify" and request is not None
+                row, body = self.get_plan(db, plan_id, verify=kind == "verify", archive=archive)
+                if archive:
+                    if not re.fullmatch(r"[0-9a-fA-F]{64}", request["output_sha256"]):
+                        raise Refusal("invalid_arguments", "Use the previously saved output SHA-256 (64 hexadecimal digits).")
+                    self.archive_paths(body, request)
             if kind == "apply":
                 if row["state"] == "used":
                     raise Refusal("approval_used", "This approval has been used. Create and approve a fresh plan.")
@@ -1186,22 +1370,23 @@ class Workflow:
                 if row["state"] != "queued":
                     return
                 kind = row["kind"]
+                archive = load_json(row["request"]) if kind == "verify" and row["request"] else None
                 if kind == "plan":
                     body = load_json(row["request"])
                 else:
-                    plan, body = self.get_plan(db, row["plan"], verify=kind == "verify")
+                    plan, body = self.get_plan(db, row["plan"], verify=kind == "verify", archive=archive is not None)
                     if kind == "apply" and self.approval:
                         self.check_managed_approval(plan, body)
                         if plan["state"] != "used" or plan["apply_job"] != job:
                             raise Refusal("approval_required", "Use the apply job created for this approved plan.")
                 db.execute("UPDATE jobs SET state='running', updated=?, started=1 WHERE id=?", (time.time(), job))
-            self.run_job(job, kind, body)
+            self.run_job(job, kind, body, archive)
         except Refusal as error:
             self.failure(job, error)
         except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
             self.failure(job, Refusal("local_io", "The job could not access a local file. Check paths, permissions and free space."))
 
-    def run_job(self, job, kind, body):
+    def run_job(self, job, kind, body, archive=None):
         previous_progress = None
         updated_at = time.monotonic()
 
@@ -1225,13 +1410,16 @@ class Workflow:
             planner = self.plan_many if "fixes" in body else self.plan
             planner(job, watch, **body)
             return
-        self.path(body["master"])
-        for donor in body["donors"] if "donors" in body else [body["donor"]]:
-            self.path(donor)
-        target = self.path(body["destination"], output=kind == "apply")
-        parent = body["parent"]
-        if identity(target.parent) != parent:
-            raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
+        if archive is not None:
+            target, mapping = self.archive_paths(body, archive)
+        else:
+            self.path(body["master"])
+            for donor in body["donors"] if "donors" in body else [body["donor"]]:
+                self.path(donor)
+            target = self.path(body["destination"], output=kind == "apply")
+            parent = body["parent"]
+            if identity(target.parent) != parent:
+                raise Refusal("destination_changed", "The destination folder changed. Create a fresh plan.")
 
         base = target.parent if kind == "apply" else self.state
         try:
@@ -1244,14 +1432,22 @@ class Workflow:
                 self.checkpoint(db, job)
                 db.execute("UPDATE jobs SET staging=? WHERE id=?", (directory, job))
             plan_text = body["native"]["plan_text"]
-            options = ["--full-decode"] if body["full_decode"] else []
-            candidate = stage / "candidate.mov" if kind == "apply" else target
+            options = check_options(body["full_decode"], body.get("picture_check"),
+                                    kind == "apply" and body.get("all_levels", False))
+            candidate = stage / ("candidate" + target.suffix) if kind == "apply" else target
             if kind == "apply" and self.approval:
                 result = self.native(["_apply-stdin", "--progress", *options, candidate], watch, timeout=21_600,
                                      input_data=plan_text.encode("utf-8"))
             else:
                 plan = stage / "plan.json"
-                plan.write_text(plan_text + "\n", encoding="utf-8", newline="\n")
+                contents = plan_text + "\n"
+                plan.write_text(contents, encoding="utf-8", newline="\n")
+                if archive is not None:
+                    options += ["--archive", digest(contents), archive["output_sha256"]]
+                    if mapping:
+                        map_file = stage / "sources.json"
+                        map_file.write_text(encode(mapping), encoding="utf-8")
+                        options += ["--source-map", map_file]
                 result = self.native([kind, "--progress", *options, plan, candidate], watch, timeout=21_600)
             final = {"native": self.public_result(result), "destination": str(target.relative_to(self.root))}
             if kind == "apply":

@@ -81,7 +81,7 @@ Use the extension or the setup command, not both. If you already ran setup for C
    ![A terminal showing the pasted approval command, the files, frames, timecode and output name to check, the typed confirmation, and Approved for one apply.](art/claude-approve-fix.png)
 
 3. **Ask for the new movie.** Say "Apply the approved plan and verify corrected.mov." Hot/Splice writes a new file, checks it, and only then gives it its final name.
-4. **Watch both joins.** Then check the new file in your own editing and QC tools before delivery.
+4. **Watch both joins.** Earlier QC results and any sidecar checksum no longer describe the repaired file. Then check the new file in your own editing and QC tools before delivery.
 
 Checks and writes take longer for bigger files. `inspect` reads the whole master, which can take a long time for a feature, so ask for `describe` when you just need the settings.
 
@@ -96,14 +96,15 @@ Other things to ask:
 
 - **One approval, one movie.** An approval covers the exact files, frames, output name and checks you saw. If the master, the fix or Hot/Splice changes after that, the plan is refused and you make a new one.
 - **It expires.** A plan waits 24 hours for approval. After you approve it, you have 24 hours to apply it once. To take back an approval you haven't used, run `hotsplice-agent revoke PLAN_ID`.
-- **It never replaces a file.** The output name must be new. It must end in `.mov` for a MOV master or `.mxf` for an MXF master.
+- **It never replaces a file.** The output name must be new. It must end the way the master's does, in `.mov`, `.mp4` or `.mxf`.
 - **Saying yes in chat does nothing.** The approval command only accepts an answer typed in a terminal. There's no MCP tool for it.
 - **AI tools can't accept a levels warning.** If a fix looks like it was exported at the wrong [picture levels](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/MATCH-YOUR-EXPORT.md#data-levels), planning stops with the reason. Export the fix again. If the change is intended, write that fix yourself with `hotsplice` and accept it there.
+- **H.264 and H.265 need whole groups of pictures.** If your range doesn't line up, the AI tool shows the [closest range that works](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/FORMATS.md#h264-and-h265). The approval shows the frames it will replace, so check them if the range changed.
 - **An unmounted drive cancels it.** If you eject and remount the drive that holds the workspace, plans you haven't used are withdrawn. Make a new plan.
 
 ## Several fixes at once
 
-For 2 to 32 fixes to one MOV master, save a [fix list](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/FIX-LISTS.md) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. An MXF master takes one picture fix at a time, and a CineForm master takes picture fixes only.
+For 2 to 32 fixes to one master, save a [fix list](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/FIX-LISTS.md) in the workspace and ask the AI tool to plan it. You review every fix and approve them together. MP4 and OP-Atom MXF masters take picture fixes only.
 
 The AI tools don't plan a single sound fix. Use [`hotsplice -audio`](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/CLI.md#replace-pcm-audio) for that, or include it in a list with another fix.
 
@@ -115,14 +116,19 @@ The AI tools don't plan a single sound fix. Use [`hotsplice -audio`](https://git
 | `inspect` | Shows technical details and the file's checksum. Reads the whole file. | `input` |
 | `check_donor` | Checks that a fix matches the master, and lists the export settings if it doesn't | `master`, `donor` |
 | `timecode` | Finds the frame for a timecode | `input`, `label`, optional `slate_offset` in frames |
-| `plan` | Prepares one picture fix for your approval | `master`, `donor`, `first`, `end`, `donor_first`, `destination`, optional `full_decode` |
-| `plan_many` | Prepares 2 to 32 fixes for one approval | `master`, `fixes`, `destination`, optional `full_decode` |
+| `plan` | Prepares one picture fix for your approval | `master`, `donor`, `first`, `end`, `donor_first`, `destination`, optional `full_decode`, `picture_check` and `all_levels` |
+| `plan_many` | Prepares 2 to 32 fixes for one approval | `master`, `fixes`, `destination`, optional `full_decode`, `picture_check` and `all_levels` |
 | `apply` | Writes and checks the movie from a plan you approved | `plan_id` |
 | `verify` | Checks the new movie again | `plan_id` |
+| `verify_archive` | Checks a restored or moved copy by content | `plan_id`, `output`, `output_sha256`, optional `source_map` |
 | `job_status` | Shows progress and the result | `job_id` |
 | `cancel_job` | Stops a job. A movie that's already finished stays where it is. | `job_id` |
 
-Frames count from 0, and `end` is the frame after the last one replaced. `full_decode` compares every picture instead of the fix and the pictures beside it. `plan`, `plan_many`, `apply` and `verify` start a job and return right away, so the AI tool checks `job_status` until it finishes.
+Frames count from 0, and `end` is the frame after the last one replaced. `full_decode` compares every picture instead of the fix and the pictures beside it. `picture_check` can be `apple` for MOV and MP4, `ffmpeg` or `none` where the check is optional. Set it to `ffmpeg` for D-10/IMX and UHD AVC picture repairs. It has [another decoder](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/VERIFICATION.md#check-the-pictures-with-another-decoder) compare every picture. The approval screen names that decoder, and the plan stops working if its FFmpeg changes. `plan`, `plan_many`, `apply` and `verify` start a job and return right away, so the AI tool checks `job_status` until it finishes.
+
+Set `all_levels: true` to check every inserted picture in a long fix when Hot/Splice has a decoder. Fixes of up to 100 frames already use that check. The plan and apply results show how many pictures the check examined.
+
+For `verify_archive`, use the plan ID from the original workspace state and the output checksum you saved after the repair. The optional source map uses original workspace-relative paths as keys and restored workspace-relative paths as values. Give the output as a workspace path. This starts a verify job and does not use an approval. See [how to record checksums](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/VERIFICATION.md#verify-restored-archive-copies).
 
 ## Set up a client by hand
 
@@ -217,7 +223,7 @@ Start with `hotsplice-agent doctor` in the media folder. It checks the command, 
 | The AI tool doesn't list Hot/Splice | Open it in the folder where you ran setup, trust the folder, and restart it. For a hand-made entry, use full paths. |
 | **Run this command in a local terminal** or **Open a separate local terminal** | Setup and approval need an answer typed by you. Run the command in your own terminal window. |
 | **Use a path inside the media workspace** | Move the file into the folder. Links and `..` are refused. |
-| **Name the new movie to match the master** | End the output name in `.mov` for a MOV master or `.mxf` for an MXF master. |
+| **Name the new movie to match the master** | Give the new movie the master's extension: `.mov`, `.mp4` or `.mxf`. |
 | The plan expired, was used, or the inputs changed | Ask for a new plan and approve that one. |
 | The plan stops with a picture levels warning | Export the fix again at the master's levels. See [data levels](https://github.com/pixeltoolspost/hotsplice/blob/main/docs/MATCH-YOUR-EXPORT.md#data-levels). |
 | The destination folder is refused | On Mac and Linux, use a drive with hard links, such as APFS, Mac OS Extended or ext4. An exFAT drive can't give the finished file its name safely. |
@@ -245,10 +251,11 @@ hotsplice-agent verify PLAN_ID
 | `describe FILE`, `inspect FILE` | Show a movie's settings or technical details |
 | `check-donor MASTER FIX` | Check that a fix matches |
 | `timecode FILE LABEL [--slate-offset FRAMES]` | Find the frame for a timecode |
-| `plan MASTER FIX FIRST END FIX_FIRST OUTPUT [--wait] [--full-decode]` | Prepare one picture fix |
-| `plan-many MASTER FIXES.json OUTPUT [--wait] [--full-decode]` | Prepare 2 to 32 fixes |
+| `plan MASTER FIX FIRST END FIX_FIRST OUTPUT [--wait] [--full-decode] [--picture-check apple\|ffmpeg] [--all-levels]` | Prepare one picture fix |
+| `plan-many MASTER FIXES.json OUTPUT [--wait] [--full-decode] [--picture-check apple\|ffmpeg] [--all-levels]` | Prepare 2 to 32 fixes |
 | `approve PLAN_ID`, `revoke PLAN_ID` | Review and approve a plan, or withdraw it |
 | `apply PLAN_ID`, `verify PLAN_ID` | Write and check the movie, or check it again |
+| `verify-archive PLAN_ID OUTPUT OUTPUT_SHA256 [--source-map JSON]` | Check restored copies using saved checksums |
 | `job-status JOB_ID`, `cancel-job JOB_ID` | Follow or stop a job |
 | `setup [--clients …] [--desktop-config FILE] [--print] [--print-deny-rules]` | Connect AI tools, or preview the changes |
 | `uninstall [--print]` | Disconnect them |

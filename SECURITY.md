@@ -10,4 +10,4 @@ Include the source commit, OS, command, observed behavior and a minimal reproduc
 
 In 0.10.0, the agent companion runs Hot/Splice and Python only from full paths outside the media folder. The Claude Desktop extension is separate: on Windows it starts Python with the Python launcher, `py.exe`, by name. The approval screen and `doctor` show which copy of Hot/Splice will run.
 
-If you use the AI tools on Windows, install 0.10.0 and run the agent [setup](docs/AGENT-SETUP.md#first-approved-fix) again in each workspace. Until then, don't start them from a folder other people can add files to. `Guided.cmd` in the 0.9.0 download runs its own copy of Hot/Splice and isn't affected.
+If you use the AI tools on Windows, follow the [0.11.0 upgrade steps](docs/INSTALL.md#upgrade-to-0110) and run the agent [setup](docs/AGENT-SETUP.md#first-approved-fix) again in each workspace. Until then, don't start them from a folder other people can add files to. `Guided.cmd` in the 0.9.0 download runs its own copy of Hot/Splice and isn't affected.

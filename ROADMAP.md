@@ -1,15 +1,13 @@
 # What works now
 
-Hot/Splice has builds for Mac, Windows and Linux.
+> Unapproved draft for Hot/Splice 0.11.0.
 
-- **Picture fixes in ProRes.** Replace frames in a finished ProRes MOV.
-- **Sound fixes in PCM.** Replace part of a mix, a stem or a single channel.
-- **Several fixes in one run.** List up to 32 picture and sound fixes for a MOV master and get one new file.
-- **DNxHD and DNxHR MOV.** New, including 4:4:4, in the [listed sizes, rates and types](docs/FORMATS.md#dnxhd-and-dnxhr-mov).
-- **HDR10.** New. Picture fixes in ProRes and DNxHR keep the master's HDR values.
-- **MXF.** New, for [ProRes and DNx masters](docs/MXF.md) in OP1a, and DNx in OP-Atom. One fix at a time.
-- **CineForm MOV.** New, for matching files from Resolve, older Adobe apps, the GoPro codec and FFmpeg.
-- **Guided drag and drop.** Drag your master and your fix into the terminal and answer a few questions.
-- **MCP server.** Prepare and verify repairs with an MCP client and approve the exact edit in your own terminal.
+- **Picture fixes in MOV.** Replace frames in ProRes, CineForm, DNxHD and DNxHR, including the tested Resolve DNxHD 720p 100 labels. [Supported formats](docs/FORMATS.md)
+- **H.264 and H.265 in MOV and MP4.** Replace picture groups at proven cut points. Hot/Splice checks the coded pictures by default. [Cut points and display settings](docs/FORMATS.md#h264-and-h265)
+- **Picture fixes in MXF.** Repair supported ProRes, DNx, XDCAM, AVC-Intra and JPEG 2000 OP1a masters, or DNx OP-Atom picture files. [MXF masters](docs/MXF.md)
+- **Sound fixes in PCM.** Replace part of a mix, a stem or a single channel in supported MOV and OP1a masters. [Sound fixes](docs/CLI.md#replace-pcm-audio)
+- **Several fixes in one run.** Place up to 32 fixes in a supported MOV, MP4 or MXF master and write one new file. [Fix lists](docs/FIX-LISTS.md)
+- **HDR10.** Picture fixes in supported ProRes and DNxHR masters keep the master's HDR values. [HDR10](docs/HDR10.md)
+- **Guided repair and MCP.** Drag a master and fix into the guided terminal workflow, or prepare and verify a repair through an MCP client with terminal approval. [Quick start](docs/QUICK-START.md) · [MCP setup](docs/AGENT-SETUP.md)
 
-See [supported files](docs/FORMATS.md), [current limits](docs/LIMITS.md) and the [changelog](CHANGELOG.md).
+The CLI runs on Mac, Windows and Linux. [Current limits](docs/LIMITS.md) · [Verification](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md)

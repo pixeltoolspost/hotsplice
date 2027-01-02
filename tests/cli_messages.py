@@ -13,7 +13,7 @@ import sys
 binary, fixtures, work = (Path(value).resolve() for value in sys.argv[1:4])
 shutil.rmtree(work, ignore_errors=True)
 work.mkdir(parents=True)
-for name in ("master.mov", "donor.mov", "bad.mov"):
+for name in ("master.mov", "donor.mov"):
     shutil.copy(fixtures / name, work / name)
 shutil.copy(work / "donor.mov", work / "-dash.mov")
 (work / "text.mov").write_text("not a movie" * 40)
@@ -27,7 +27,8 @@ picture = {"kind": "picture", "donor": "donor.mov", "first": 2, "end": 5, "donor
 def run(*args, status=1, stdin=subprocess.DEVNULL):
     result = subprocess.run([binary, *args], cwd=work, capture_output=True, stdin=stdin, timeout=60)
     assert result.returncode == status, (args, result.returncode, result.stderr)
-    return result.stdout.decode(), result.stderr.decode()
+    # Windows ends each line with "\r\n".
+    return tuple(text.decode().replace(os.linesep, "\n") for text in (result.stdout, result.stderr))
 
 
 def says(text, *args, status=1):

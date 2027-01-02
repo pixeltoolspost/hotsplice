@@ -6,7 +6,11 @@ Call the CLI with `--json` from a script or link the static C library. Both rout
 
 The command prints one JSON result to stdout. It contains `version` (the envelope schema), `status` (the exit code), `result` and `message`. Treat a nonzero process exit or status as a failure. An operation such as donor check, batch or verify can include diagnostic data in `result` even when it fails. Preserve stderr for diagnostics instead of merging it into stdout.
 
+Successful repairs and saved-plan verification include the lowercase hexadecimal MD5 of the verified file in `result.output_md5`. Batch receipts include it in each completed job. Previews have no output checksum.
+
 If the levels of a picture fix look wrong, a preview has `levels_warning` and `"levels_accepted": false` in `result`. A write returns status 3 with the same fields and creates no file. A plan still returns status 0, with the warning in `message`. `levels_note` carries advice that doesn't stop the write. Show the warning to a person. After they accept it, use `--accept-levels`, or `HOTSPLICE_ACCEPT_LEVELS` in the C library. A batch refuses the flag. See [data levels](MATCH-YOUR-EXPORT.md#data-levels).
+
+For planning, `findings.levels_check` gives the count examined and the number of inserted pictures. For previews, writes and levels refusals, look under `result.levels_check`. Archive verification reports the copy's size and full checksum and the resolved source paths in `result.archive_verification`.
 
 After a successful JSON plan, save the `plan_text` string as-is. That's the text `apply` and `verify` expect. This example uses `jq` and creates a new plan file.
 
@@ -43,6 +47,10 @@ out/c-example/splice_c master.mov fix.mov 72 c-output.mov
 | `HOTSPLICE_SPLICE_AUDIO` | `master`, `patch`, `output`, optional channel routes in `input`. Use `position` or set `HOTSPLICE_AUDIO_SAMPLE_START` and put the start in `first`. Sample count goes in `end` and the fix offset in `patch_first`. To set a fade, use `audio_fade_samples` with `HOTSPLICE_AUDIO_FADE`. |
 | `HOTSPLICE_APPLY`, `HOTSPLICE_VERIFY` | `input` plan, `output` MOV or MXF |
 | `HOTSPLICE_BATCH` | `input` batch list |
+
+For H.264 and H.265, set `HOTSPLICE_PICTURE_CHECK` and `picture_check` to have [another decoder](VERIFICATION.md#check-the-pictures-with-another-decoder) compare every picture. Use `apple`, `ffmpeg` or the path to an FFmpeg program, which Hot/Splice then runs.
+
+Set `HOTSPLICE_ALL_LEVELS` for picture planning or writing to check every inserted picture when an internal decoder is available. For archive verification only, set `HOTSPLICE_ARCHIVE_VERIFY` on a `HOTSPLICE_VERIFY` request. Supply the saved plan and output SHA-256 checksums in `master` and `patch` respectively. Set `position` to the optional JSON source-map path. The `input` and `output` fields keep their usual meaning.
 
 Zero-initialize the request and result and set both structs' size and ABI version. Request strings are borrowed UTF-8. Result strings belong to the library. Copy any text you need and call `hotsplice_result_dispose` before reusing the result.
 

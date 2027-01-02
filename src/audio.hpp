@@ -62,10 +62,10 @@ public:
 
     struct Window { Span bytes; uint64_t first; size_t edit; };
     const std::vector<Window>& write_windows() const { return windows; }
-    static void copy_unselected(const PcmFormat& pcm,uint32_t selected,uint64_t count,
+    static void copy_unselected(const Track& track,uint32_t selected,uint64_t count,
                                 const uint8_t* original,uint8_t* output);
     void compose_words(AudioEdit& edit,uint64_t sample_index,uint64_t count,
-                       const uint8_t* original,uint8_t* output,Bytes& donor_data) const;
+                       const uint8_t* original,uint8_t* output,Bytes& donor_data,bool stored=true) const;
     void check_words(const AudioEdit& edit,uint64_t sample_index,uint64_t count,
                      const uint8_t* original,uint8_t* candidate,Bytes& donor_data) const;
 
@@ -74,6 +74,6 @@ private:
 
     void read_donor(unsigned track,uint64_t first,uint64_t count,Bytes& buffer) const;
     void compose_block(AudioEdit& edit,uint64_t sample_index,uint64_t count,
-                       const uint8_t* original,uint8_t* output,Bytes& donor_data) const;
+                       const uint8_t* original,uint8_t* output,Bytes& donor_data,bool stored=true) const;
 };
 }

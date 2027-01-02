@@ -4,7 +4,7 @@ QC sent notes. There is never just one. With a fix list, Hot/Splice™ puts 2 to
 
 Here we'll turn a page of notes into that list. To try it first, `fixes.json` in the [practice files](FIRST-FIX.md#8-fix-the-other-two-problems) is a working example.
 
-**Where it stops.** Fix lists work on MOV masters. An [MXF master](MXF.md) takes one fix at a time, and a CineForm master takes picture fixes only. Every sound fix in a list starts and ends with a hard cut. Hot/Splice doesn't read EDLs, marker exports or QC reports, so you type the list yourself or [have Claude write it](AGENT-SETUP.md#several-fixes-at-once).
+**Where it stops.** Fix lists work on MOV, MP4 and [MXF](MXF.md) masters. An MP4 or OP-Atom master takes picture fixes only. Every sound fix in a list starts and ends with a hard cut. Hot/Splice doesn't read EDLs, marker exports or QC reports, so you type the list yourself or [have Claude write it](AGENT-SETUP.md#several-fixes-at-once).
 
 ## 1. Start from the notes
 
@@ -93,6 +93,5 @@ No movie is written when a list is refused.
 | `Picture fixes overlap.` | Two picture fixes share a frame. They can touch, so one can end where the next begins. |
 | `Audio fixes overlap on the same destination track and channel.` | Two sound fixes cover the same channel at the same moment. |
 | `A fix list needs 2 to 32 edits.` | For one fix, use [the ordinary command](COMMON-TASKS.md). For more than 32, make two passes. |
-| `Several fixes in one pass need a QuickTime MOV master. Repair an MXF one fix at a time.` | See [MXF masters](MXF.md). |
 
 For anything else, see [troubleshooting](TROUBLESHOOTING.md).

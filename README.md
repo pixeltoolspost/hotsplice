@@ -3,17 +3,17 @@
   <img src="docs/art/hero-banner.png" alt="Hot/Splice by PixelTools. Replace frames. Keep the original audio and timecode.">
 </picture>
 
-# Hot/Splice™ 0.10.2 by PixelTools
+# Hot/Splice™ 0.11.0 by PixelTools
 
 **For when you only need to change one d&$n thing.**
 
 Hot/Splice is a digital insert edit for a finished master. Export only the frames or the sound you need to change, and Hot/Splice puts them into a new copy of the master. Everything you already approved is copied across without re-encoding, and your original file is left alone.
 
-It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm (picture only), and on MXF masters. It's free for Mac, Windows and Linux.
+It supports ProRes, DNxHD, DNxHR and CineForm in MOV, H.264 and H.265 in MOV and MP4, and several MXF formats. See [supported files](docs/FORMATS.md) for the exact limits. It's free for Mac, Windows and Linux.
 
 <sub>Developed by Jason Bowdach. Published by PixelTools.</sub>
 
-[![Release](https://img.shields.io/github/v/release/pixeltoolspost/hotsplice?include_prereleases&label=release)](https://github.com/pixeltoolspost/hotsplice/releases)
+[![Release](https://img.shields.io/github/v/release/pixeltoolspost/hotsplice?label=release)](https://github.com/pixeltoolspost/hotsplice/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 ![For macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-lightgrey)
 
@@ -31,23 +31,25 @@ You drag in your files and answer one question at a time, or ask Claude for the 
 
 ## Install
 
+These links install Hot/Splice 0.11.0.
+
 Paste one line. It downloads Hot/Splice, checks the download, installs it for your account and lets you type `hotsplice`. It doesn't need an administrator password.
 
 **Mac:** press Command-Space, type `terminal` and press Return. Copy this line, paste it into the window and press Return.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.sh | sh
+curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.11.0/setup.sh | sh
 ```
 
 **Windows:** open **Start**, type `powershell` and press Enter. Copy this line, paste it into the window and press Enter.
 
 ```powershell
-irm https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.ps1 | iex
+irm https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.11.0/setup.ps1 | iex
 ```
 
 **Linux:** open a terminal and use the Mac line.
 
-**You should see** `Hot/Splice 0.10.2 is ready.` Now open a new window, type `hotsplice` and press Return. Drag in your master when it asks, then your fix.
+**You should see** `Hot/Splice 0.11.0 is ready.` Now open a new window, type `hotsplice` and press Return. Drag in your master when it asks, then your fix.
 
 If you have Claude Code or Codex, setup offers to connect it. Type the code it shows, or press Return to skip.
 
@@ -68,32 +70,34 @@ More in the [install guide](docs/INSTALL.md#if-something-goes-wrong).
 
 | System | File | To start |
 | --- | --- | --- |
-| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.2/hotsplice-0.10.2-macos-universal.dmg) | Drag Hot/Splice to Applications, then open it |
-| Windows, 64-bit | [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.2/hotsplice-0.10.2-windows-x64.zip) | Extract the whole ZIP, then double-click `Guided.cmd` |
-| Linux, Intel or AMD | [x86_64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.2/hotsplice-0.10.2-linux-x86_64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
-| Linux, ARM64 | [ARM64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.2/hotsplice-0.10.2-linux-arm64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+| Mac, macOS 13 or later | [Universal DMG](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.11.0/hotsplice-0.11.0-macos-universal.dmg) | Drag Hot/Splice to Applications, then open it |
+| Windows 10 or later, 64-bit | [Windows ZIP](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.11.0/hotsplice-0.11.0-windows-x64.zip) | Extract the whole ZIP, then double-click `Guided.cmd` |
+| Linux, Intel or AMD | [x86_64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.11.0/hotsplice-0.11.0-linux-x86_64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
+| Linux, ARM64 | [ARM64 tar.gz](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.11.0/hotsplice-0.11.0-linux-arm64.tar.gz) | Extract it and run `./payload/hotsplice` in that folder |
 
-The [install guide](docs/INSTALL.md) has the steps. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.2/SHA256SUMS). You can also read the setup script first, for [Mac and Linux](setup.sh) or [Windows](setup.ps1).
+The [install guide](docs/INSTALL.md) has the steps. Check your download against the [SHA-256 checksums](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.11.0/SHA256SUMS). You can also read the setup script first, for [Mac and Linux](setup.sh) or [Windows](setup.ps1).
 
 </details>
 
 <details>
 <summary><strong>Fix or remove Hot/Splice</strong></summary>
 
-**Repair or update:** paste the same line you used to install. It replaces Hot/Splice with a fresh copy and keeps your settings.
+**Upgrade to 0.11.0:** use the 0.11.0 command above to download and run the installer. Do not rerun an older installer or use its uninstaller. If you have 0.10.2, [save the entire old copy first](docs/INSTALL.md#upgrade-to-0110) so you keep any personal files saved inside it.
 
-**Uninstall:** paste this. It removes Hot/Splice, its `hotsplice` command, the AI tool settings it added and its approval history. Your movies and your other settings stay.
+**Repair 0.11.0:** run the 0.11.0 command again. If setup stops because it finds changed files or a recovery folder, follow the [recovery steps](docs/INSTALL.md#repair-or-remove-0110).
+
+**Uninstall:** paste this. It removes the setup-managed copy and its Terminal or PowerShell command after checking the installed files. It offers to disconnect the AI tools connected to its Hot-Splice folder. Settings and history may remain, including connections to other folders. Your movies stay where you left them.
 
 Mac or Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.sh | sh -s -- --remove
+curl -fsSL https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.11.0/setup.sh | sh -s -- --remove
 ```
 
 Windows:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.10.2/setup.ps1))) -Remove
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pixeltoolspost/hotsplice/v0.11.0/setup.ps1))) -Remove
 ```
 
 If you added Hot/Splice to the Claude app, also remove it on Claude's **Extensions** page.
@@ -103,13 +107,17 @@ If you added Hot/Splice to the Claude app, also remove it on Claude's **Extensio
 ### System requirements
 
 - **Mac:** macOS 13 or later. Tested on Apple silicon. Intel Macs are untested.
-- **Windows:** 64-bit Windows.
-- **Linux:** glibc 2.38 or newer, such as Ubuntu 24.04.
+- **Windows:** 64-bit Windows 10 or later.
+- **Linux:** glibc 2.38 or newer and libstdc++ from GCC 13.2 or later, such as Ubuntu 24.04.
 
-**New in 0.10.2**
+**New in 0.11.0**
 
-- Fixed some ProRes MOV files made with Apple's tools, such as avconvert, being refused with a track header error.
-- Fixed repairs continuing when an input or output folder was moved or replaced during the repair, including MXF picture files with separate sound files.
+- Repair H.264 and H.265 picture at matching cut points in MOV and MP4.
+- Repair supported XDCAM, D-10/IMX, AVC-Intra, UHD XAVC-I and JPEG 2000 MXF. D-10/IMX and UHD AVC picture fixes require FFmpeg.
+- Replace PCM sound in supported long-GOP AVC MXF while preserving the picture bytes.
+- Preserve AS-11 delivery metadata and optionally mark an existing UK DPP PSE result **Not tested**. Hot/Splice never runs a PSE test.
+- Check every picture in fixes up to 100 frames when Hot/Splice can decode them, and verify restored archive copies against a saved plan and checksums.
+- Replace PCM sound in CineForm MOV.
 
 The [changelog](CHANGELOG.md) has every version. If you set up the AI tools on Windows with 0.9.0, [update to get a security fix](SECURITY.md#fixed-in-0100).
 
@@ -122,7 +130,7 @@ Tell Claude what to fix in plain words, on a Mac or a Windows PC. It checks your
 You need the [Claude app](https://claude.com/download) (its Free plan works), Hot/Splice, and [Python 3.11 or later](https://www.python.org/downloads/), which is also free.
 
 1. Install Hot/Splice and Python.
-2. Download [hotsplice.mcpb](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.10.2/hotsplice.mcpb), double-click it and click **Install**.
+2. Download [hotsplice.mcpb](https://github.com/pixeltoolspost/hotsplice/releases/download/v0.11.0/hotsplice.mcpb), double-click it and click **Install**.
 3. Choose the folder with your master and your fix. On Windows, also choose `hotsplice.exe`.
 4. Start a new chat and ask.
 
@@ -156,7 +164,7 @@ Your movies stay on your computer. Claude gets the file names, technical details
 - Re-render a bad frame from QC, or replace a shot that rendered offline.
 - Drop in a late paint fix, or make a new client version with different title cards.
 - Fix a line in a PCM dialogue stem, or replace part of the stereo mix.
-- Work through a QC report in one go, with up to 32 picture and sound fixes in one new MOV master. MXF masters take one fix at a time.
+- Work through a QC report in one go, with up to 32 fixes in one new master. Supported MOV and MXF OP1a files can mix picture and PCM fixes.
 
 See the [picture and audio examples](docs/EXAMPLES.md).
 
@@ -182,8 +190,9 @@ Your master is opened read-only the whole time.
 | **ProRes** MOV | 422 Proxy, LT, 422 and HQ, plus 4444 and 4444 XQ with or without alpha. Progressive or interlaced. | PCM, from one channel to a full mix |
 | **DNxHD** MOV | 1080p and 720p, plus 1080i with the top field first | PCM |
 | **DNxHR** MOV | LB, SQ, HQ, HQX and 444, progressive, from SD to 8K | PCM |
-| **CineForm** MOV | Progressive, up to 8K. [See the limits](docs/FORMATS.md#cineform-mov) | No |
-| **MXF** | OP1a in ProRes, DNxHD and DNxHR, and DNx OP-Atom picture files, within [these limits](docs/MXF.md) | PCM in OP1a |
+| **CineForm** MOV | Progressive, up to 8K. [See the limits](docs/FORMATS.md#cineform-mov) | PCM |
+| **H.264 and H.265** MOV and MP4 | Progressive, at qualified cut points. [See the limits](docs/FORMATS.md#h264-and-h265) | PCM in MOV |
+| **MXF** | OP1a in ProRes, DNxHD, DNxHR, XDCAM, D-10/IMX, AVC-Intra, selected UHD XAVC-I and JPEG 2000, and DNx OP-Atom picture files, within [these limits](docs/MXF.md) | PCM in OP1a, including supported long-GOP AVC |
 
 [HDR10 picture fixes](docs/HDR10.md) work in ProRes and DNxHR MOVs. The fix needs the same HDR values as the master.
 
@@ -197,26 +206,27 @@ Your master is opened read-only the whole time.
 
 - **ProRes:** DaVinci Resolve, Premiere Pro, Compressor and FFmpeg
 - **DNxHD and DNxHR:** DaVinci Resolve and FFmpeg
-- **CineForm (picture only):** DaVinci Resolve, older Adobe apps, GoPro and FFmpeg
+- **CineForm:** Generated CineForm MOV checks cover picture and PCM repairs. Earlier testing covered real exports from DaVinci Resolve, older Adobe apps and GoPro. Real app exports were not retested in the final 0.11.0 qualification.
+- **H.265:** Generated partial repairs were tested. Some partial cases using Apple exports were not exercised.
 
 Runs on Mac (Apple silicon), Windows and Linux.
 
 ### What doesn't work
 
 - Interlaced or 3D CineForm, and CineForm in AVI or MXF.
-- Other MXF types, and MXF in XDCAM, AVC-Intra or JPEG 2000.
+- MXF outside the layouts and coding profiles in the [MXF guide](docs/MXF.md).
 - IMF and DCP.
 - Changing the length of the master. A fix replaces the same number of frames.
 - Replacing compressed audio such as AAC.
-- Several fixes at once in an MXF master or in guided mode.
+- Several fixes at once in guided mode. Use a [fix list](docs/FIX-LISTS.md) for supported masters.
 
 ## What it checks
 
 - **Before you confirm,** you see the exact frames and timecode, and a warning if the master's timecode looks wrong.
-- **If the fix doesn't match,** Hot/Splice stops and tells you which export setting to change. It also stops if the picture levels look wrong.
+- **If the fix doesn't match,** Hot/Splice stops and tells you which export setting to change. For ProRes, DNx and CineForm, it also checks picture levels where it can measure them.
 - **Before the new file gets its name,** Hot/Splice compares it with your master and your fix.
 
-[Verification](docs/VERIFICATION.md) explains every check.
+For H.264, H.265, XDCAM, AVC-Intra and JPEG 2000, the default check does not decode the pictures. [Verification](docs/VERIFICATION.md) explains what each check covers.
 
 ## Common tasks
 
@@ -233,7 +243,7 @@ Each one lists what you need, the guided answers, the one command, and how to ch
 No. The master and the fix are opened read-only. Hot/Splice writes a new file, and it refuses a name that is already in use.
 
 **Is the picture re-encoded?**<br>
-No. The frames you already approved are copied across as they are. The corrected frames come straight from your export.
+Hot/Splice copies coded pictures from your master and fix without re-encoding. At some open H.265 joins it changes the restart picture’s slice headers. For supported XDCAM with timecode inside the pictures, it copies the master’s timecode bytes into the replacement pictures.
 
 **Does my fix need sound?**<br>
 No. The sound, timecode and other supported tracks come from the master.
@@ -316,9 +326,9 @@ The code is licensed under [GPL-3.0-only](LICENSE). See the [project notice](NOT
 
 ## Open source, provided as is
 
-Hot/Splice is free and open source under the GNU General Public License, version 3 only (GPL-3.0-only).
+The hotsplice command is free and open source under the GNU General Public License, version 3 only (GPL-3.0-only). This notice is about the command. The Hot/Splice desktop app for Mac and Windows is free to use but not open source, and comes with its own terms.
 
-It is provided "as is", without warranty of any kind, express or implied. You use it at your own risk. To the extent the law allows, PixelTools (Bowdacious Media LLC) and anyone else who shares it under the license are not liable for any loss or damage from using it or from being unable to use it.
+The command is provided "as is", without warranty of any kind, express or implied. You use it at your own risk. To the extent the law allows, PixelTools (Bowdacious Media LLC) and anyone else who shares it under the license are not liable for any loss or damage from using it or from being unable to use it.
 
 Sections 15 to 17 of the license have the full terms. This notice adds no conditions to the license. If the two differ, the license applies.
 

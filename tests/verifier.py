@@ -22,7 +22,10 @@ from qc_mov import atoms
 
 ROOT = Path(__file__).resolve().parents[1]
 PICTURE, SOUND, FADE, MANY = "picture", "sound", "fade", "many"
-COPIED = [PICTURE, MANY]
+# H.264 and H.265 pictures, whose groups, display times and keyframe marks move too.
+CODED, CODED_MP4, CODED_MANY, CODED_H265 = "coded", "coded-mp4", "coded-many", "coded-h265"
+CODED_ALL = [CODED, CODED_MP4, CODED_MANY, CODED_H265]
+COPIED = [PICTURE, MANY, CODED, CODED_MANY, CODED_H265]
 PCM = [SOUND, FADE, MANY]
 
 # Source text (must occur exactly once), and the same text with switches. @name@ becomes 0 or 1 at run time.
@@ -34,17 +37,14 @@ EDITS = [
             return donor.tracks[Video].frames.at(range.donor_first+i-range.first+@donor-one-late@);
 """),
     ("engine.cpp", "const auto source=video(i);", "const auto source=video(@swapped-pictures@ ? i^1 : i);"),
-    ("engine.cpp", """        range={r.first+source.first_visible_sample(),r.end+source.first_visible_sample(),
-               r.donor_first+patch.first_visible_sample()};
-""", """        range={r.first+source.first_visible_sample()+@resolved-range-late@,
-               r.end+source.first_visible_sample()+@resolved-range-late@,
-               r.donor_first+patch.first_visible_sample()+@resolved-source-late@};
-"""),
+    ("engine.cpp", "        range=edit.stored;", """        range={edit.stored.first+@resolved-range-late@,edit.stored.end+@resolved-range-late@,
+               edit.stored.donor_first+@resolved-source-late@+12*@resolved-source-group-late@};"""),
     ("engine.cpp", "edit.stored.donor_first+frame-edit.stored.first)};",
      "edit.stored.donor_first+frame-edit.stored.first+@many-donor-one-late@)};"),
-    ("engine.cpp", "            pictures.push_back({&donor,{range.first+offset,range.end+offset,",
-     """            if (!@many-picture-dropped@ || pictures.empty()) pictures.push_back({&donor,{
-                range.first+offset+@many-resolved-range-late@,range.end+offset+@many-resolved-range-late@,"""),
+    ("engine.cpp", "            pictures.push_back(check_cuts(master,donor,range));", """            auto resolved_edit=check_cuts(master,donor,range);
+            resolved_edit.stored.first+=@many-resolved-range-late@;
+            resolved_edit.stored.end+=@many-resolved-range-late@;
+            if (!@many-picture-dropped@ || pictures.empty()) pictures.push_back(resolved_edit);"""),
     ("engine.cpp", "offsets[item.track][item.index]=pos;",
      """offsets[item.track][item.index]=pos;
             if (item.index==1) {
@@ -63,15 +63,22 @@ EDITS = [
         };
         uint64_t pos=master.ftyp.size()+16;"""),
     ("engine.cpp", "sizes[i]=uint32_t(source.source.size);", "sizes[i]=uint32_t(source.source.size)-(@sample-size@ && i==3);"),
-    ("engine.cpp", "        metadata=master.mapped_metadata(offsets,sizes).encode();\n        if (master.faststart) {",
+    ("engine.cpp", "        metadata=master.mapped_metadata(offsets,sizes,times).encode();\n        if (master.faststart) {",
      """        if (@unindexed-media@) { copies.push_back({&master.file,{0,8}}); media_size+=8; }
         if (@sound-chunks-swapped@) swap_offsets(Audio);
         if (@other-chunks-swapped@) swap_offsets(Opaque);
-        metadata=master.mapped_metadata(offsets,sizes).encode();
+        metadata=master.mapped_metadata(offsets,sizes,times).encode();
         if (master.faststart) {"""),
     ("mov.cpp", "    Atom result = metadata;", "    Atom result = metadata;\n    if (@index-header@) result.one(\"mvhd\").data[7]^=1;"),
-    ("mov.cpp", "        auto& tbl = table(track);\n        for (auto& atom : tbl.children) {",
-     """        auto& tbl = table(track);
+    ("mov.cpp", "        if (entry->kind==Video && timing) h26x::write_timing(tbl.children,*entry,*timing);\n        for (auto& atom : tbl.children) {",
+     """        if (entry->kind==Video && timing && !@coded-times-kept@) h26x::write_timing(tbl.children,*entry,*timing);
+        if (@coded-times-traded@ && entry->kind==Video) std::swap_ranges(tbl.one("ctts").data.begin()+20,tbl.one("ctts").data.begin()+24,tbl.one("ctts").data.begin()+28);
+        if (@coded-keyframe-late@ && entry->kind==Video) ++tbl.one("stss").data.back();
+        if (@coded-keyframe-lost@ && entry->kind==Video) {
+            auto& keys=tbl.one("stss").data;
+            keys.resize(keys.size()-4);
+            --keys[7];
+        }
         if (@index-description@ && entry->kind==Video) tbl.one("stsd").data[70]^=1;
         for (auto& atom : tbl.children) {"""),
     ("engine.cpp", """            copy.file->read(copy.source.offset+pos,block.data(),count);
@@ -81,8 +88,8 @@ EDITS = [
             if (!(@block-dropped@ && copied)) write_all(fd,block,count);
             if (@block-repeated@ && !copied) write_all(fd,block,count);
 """),
-    ("engine.cpp", "    write_all(fd,input.master.file_meta,input.master.file_meta.size());",
-     "    write_all(fd,input.master.file_meta,input.master.file_meta.size());\n    if (@trailing-bytes@) write_all(fd,Bytes(8),8);"),
+    ("engine.cpp", "    const auto trailing=trailing_metadata(input.master);\n    write_all(fd,trailing,trailing.size());",
+     "    const auto trailing=trailing_metadata(input.master);\n    write_all(fd,trailing,trailing.size());\n    if (@trailing-bytes@) write_all(fd,Bytes(8),8);"),
     ("engine.cpp", "    platform::set_attributes(fd,attrs);", "    if (!@attributes-dropped@) platform::set_attributes(fd,attrs);"),
     ("engine.cpp", "    auto ready=destination.prepare_permissions(fd,candidate,master);",
      "    if (@changed-after-check@) write_all(fd,Bytes(1),1);\n    auto ready=destination.prepare_permissions(fd,candidate,master);"),
@@ -115,9 +122,11 @@ EDITS = [
 MXF_PICTURE, MXF_SOUND, MXF_FADE = "mxf-picture", "mxf-sound", "mxf-fade"
 # Which kinds of repair must refuse each fault.
 FAULTS = {
-    "edit-one-early": [PICTURE], "donor-stale-first": [PICTURE], "donor-one-late": [PICTURE],
-    "resolved-range-late": [PICTURE], "resolved-source-late": [PICTURE],
-    "many-donor-one-late": [MANY], "many-picture-dropped": [MANY], "many-resolved-range-late": [MANY],
+    "edit-one-early": [PICTURE, CODED], "donor-stale-first": [PICTURE, CODED], "donor-one-late": [PICTURE, CODED, CODED_MP4, CODED_H265],
+    "resolved-range-late": [PICTURE, CODED], "resolved-source-late": [PICTURE, CODED],
+    "resolved-source-group-late": [CODED, CODED_MP4, CODED_H265],
+    "coded-times-kept": [CODED, CODED_MP4, CODED_MANY], "coded-times-traded": CODED_ALL, "coded-keyframe-late": CODED_ALL, "coded-keyframe-lost": CODED_ALL,
+    "many-donor-one-late": [MANY, CODED_MANY], "many-picture-dropped": [MANY, CODED_MANY], "many-resolved-range-late": [MANY, CODED_MANY],
     "swapped-pictures": COPIED, "picture-offset": COPIED, "sound-offset": COPIED, "other-offset": COPIED,
     "sound-chunks-swapped": COPIED, "other-chunks-swapped": COPIED, "fast-start-offset": COPIED, "sample-size": COPIED, "unindexed-media": COPIED, "index-header": COPIED, "index-description": COPIED,
     "block-zeroed": [PICTURE], "block-dropped": [PICTURE], "block-repeated": [PICTURE], "trailing-bytes": [PICTURE],
@@ -201,17 +210,29 @@ inline unsigned test_fault(const char* name) {
     return output / "hotsplice"
 
 
-def movie(path, look, tone, frames, flags=""):
+PRORES = ["-c:v", "prores_ks", "-threads:v", "1", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-use_editlist", "0"]
+# The encoder places its B pictures by content, so the master and the fix need different display times.
+H264 = ["-c:v", "libx264", "-threads:v", "1", "-pix_fmt", "yuv420p",
+        "-x264-params", "keyint=12:min-keyint=12:scenecut=0:open-gop=0:bframes=5:b-adapt=2"]
+H265 = ["-c:v", "libx265", "-tag:v", "hvc1", "-pix_fmt", "yuv420p",
+        "-x265-params", "keyint=12:min-keyint=12:scenecut=0:open-gop=0:bframes=5:b-adapt=2:pools=1:frame-threads=1:log-level=none"]
+
+
+def movie(path, look, tone, frames, flags="", coding=PRORES):
     """Picture, two PCM tracks in different byte orders, one µ-law track copied as is and linked timecode."""
     seconds = f"{frames / 24:.6f}"
     tones = [f"aevalsrc=0.3*sin(2*PI*{tone+n}*t)|0.2*cos(2*PI*{tone+n+7}*t):s=48000:d={seconds}" for n in (0, 100, 200)]
     ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=96x64:r=24:d={seconds}",
            *[part for source in tones for part in ("-f", "lavfi", "-i", source)],
            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a", "-vf", look,
-           "-c:v", "prores_ks", "-threads:v", "1", "-profile:v", "3", "-pix_fmt", "yuv422p10le",
-           "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+           *coding, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
            "-c:a:0", "pcm_s24le", "-c:a:1", "pcm_s24be", "-c:a:2", "pcm_mulaw", "-movie_timescale", "24000",
-           "-use_editlist", "0", "-movflags", "+write_colr" + flags, "-timecode", "01:00:00:00", path)
+           "-movflags", "+write_colr" + flags, "-timecode", "01:00:00:00", path)
+
+
+def coded_mp4(path, look, frames):
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=96x64:r=24", "-f", "lavfi", "-i", "sine=r=48000", "-frames:v", str(frames), "-vf", look,
+           *H264, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-c:a", "aac", "-shortest", path)
 
 
 def mxf_movie(path, look, tone, frames):
@@ -241,6 +262,24 @@ class Cases:
         raw.write_bytes(noise.randbytes(9600 * 6))
         ffmpeg("-f", "s24le", "-ar", "48000", "-ac", "2", "-i", raw, "-c:a", "pcm_s24le", self.wave)
         note(self.master)
+        self.coded, self.coded_fix = work / "coded.mov", work / "coded-fix.mov"
+        self.coded4, self.coded4_fix = work / "coded.mp4", work / "coded-fix.mp4"
+        changed = "negate,hue=H=2*PI*t,noise=alls=40:allf=t:all_seed=5"
+        movie(self.coded, "null", 440, 48, "+faststart", H264)
+        movie(self.coded_fix, changed, 660, 48, coding=H264)
+        self.coded5, self.coded5_fix = work / "coded-h265.mov", work / "coded-h265-fix.mov"
+        movie(self.coded5, "null", 440, 48, "+faststart", H265)
+        movie(self.coded5_fix, changed, 660, 48, coding=H265)
+        coded_mp4(self.coded4, "null", 48)
+        coded_mp4(self.coded4_fix, changed, 48)
+        for path in (self.coded, self.coded4, self.coded5):
+            note(path)
+        self.coded_fixes = work / "coded-fixes.json"
+        self.coded_fixes.write_text(json.dumps([
+            {"kind": "picture", "donor": str(self.coded_fix), "first": 12, "end": 24, "donor_first": 0},
+            {"kind": "audio", "donor": str(self.wave), "at_sample": 5000, "donor_first": 40, "samples": 6000, "map": "1.2=1.1"},
+            {"kind": "picture", "donor": str(self.coded_fix), "first": 36, "end": 48, "donor_first": 12},
+        ]))
         # The plan holds the requested frames. A writer fault acts later, while the plan is applied.
         status, reply = cli(binary, "plan", self.master, self.donor, 4, 9, 2)
         assert status == 0, reply
@@ -260,6 +299,12 @@ class Cases:
             return [("plan", ["apply", self.plan]), ("direct", ["-i", m, "-patch", d, "--in", "4", "--out", "9", "--source-in", "2"])]
         if scenario == MXF_PICTURE:
             return [("direct", ["-i", self.mxf_master, "-patch", self.mxf_donor, "--in", "4", "--out", "9", "--source-in", "2"])]
+        if scenario in (CODED, CODED_MP4, CODED_H265):
+            m, d = {CODED: (self.coded, self.coded_fix), CODED_MP4: (self.coded4, self.coded4_fix),
+                    CODED_H265: (self.coded5, self.coded5_fix)}[scenario]
+            return [("direct", ["-i", m, "-patch", d, "--in", "12", "--out", "23", "--source-in", "12"])]
+        if scenario == CODED_MANY:
+            return [("list", ["splice-many", self.coded, self.coded_fixes])]
         if scenario == MANY:
             return [("list", ["splice-many", m, self.fixes])]
         place = ["-at-sample", "5000", "-from-sample", "40", "-samples", "6000"]
@@ -273,7 +318,7 @@ class Cases:
 
     def write(self, binary, scenario, name, fault=None):
         for route, command in self.commands(scenario):
-            output = self.work / f"{name}-{scenario}-{route}.{'mxf' if scenario.startswith('mxf') else 'mov'}"
+            output = self.work / f"{name}-{scenario}-{route}.{'mxf' if scenario.startswith('mxf') else 'mp4' if scenario == CODED_MP4 else 'mov'}"
             yield route, output, cli(binary, *command, output, fault=fault)
 
 
@@ -281,7 +326,7 @@ def writer_faults(options, work):
     binary = options.instrumented or build(work, options.deps)
     cases = Cases(work, options.binary)
     good = {}
-    for scenario in (PICTURE, SOUND, FADE, MANY, MXF_PICTURE, MXF_SOUND, MXF_FADE):
+    for scenario in (PICTURE, SOUND, FADE, MANY, *CODED_ALL, MXF_PICTURE, MXF_SOUND, MXF_FADE):
         for (route, output, (status, reply)), (_, shipped, (plain, _)) in zip(
                 cases.write(binary, scenario, "good"), cases.write(options.binary, scenario, "shipped")):
             assert status == plain == 0, (scenario, route, reply)
@@ -326,12 +371,16 @@ def output_damage(options, work):
     """Change a finished file and require the standalone check to refuse it."""
     binary = options.binary
     cases = Cases(work, options.binary)
-    for scenario, planner in ((PICTURE, ["plan", cases.master, cases.donor, 4, 9, 2]), (MANY, ["plan-many", cases.master, cases.fixes])):
+    for scenario, planner in ((PICTURE, ["plan", cases.master, cases.donor, 4, 9, 2]), (MANY, ["plan-many", cases.master, cases.fixes]),
+                              (CODED, ["plan", cases.coded, cases.coded_fix, 12, 24, 12]),
+                              (CODED_MP4, ["plan", cases.coded4, cases.coded4_fix, 12, 24, 12]),
+                              (CODED_H265, ["plan", cases.coded5, cases.coded5_fix, 12, 24, 12]),
+                              (CODED_MANY, ["plan-many", cases.coded, cases.coded_fixes])):
         plan = work / f"{scenario}.plan"
         status, reply = cli(binary, *planner)
         assert status == 0, reply
         plan.write_text(reply["plan_text"] + "\n")
-        output = work / f"{scenario}.mov"
+        output = work / f"{scenario}-repaired.{'mp4' if scenario == CODED_MP4 else 'mov'}"
         status, reply = cli(binary, "apply", plan, output)
         assert status == 0, reply
         data = output.read_bytes()
@@ -347,7 +396,7 @@ def output_damage(options, work):
             damage += [(f"{size} zeros at {i}", i, bytes(size)) for i in chooser.sample(range(media[0], media[1] - size), 12)]
         whole = [("last byte missing", data[:-1]), ("last block missing", data[:-4096]), ("extra byte", data + b"\0"),
                  ("extra free box", data + b"\0\0\0\x08free"), ("extra empty media", data + b"\0\0\0\x08mdat"),
-                 ("empty", b""), ("unrepaired master", cases.master.read_bytes())]
+                 ("empty", b""), ("unrepaired master", Path(planner[1]).read_bytes())]
 
         def attempt(item):
             name, *change = item

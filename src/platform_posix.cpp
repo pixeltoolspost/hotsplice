@@ -4,6 +4,10 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <csignal>
+#include <sys/wait.h>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -24,6 +28,8 @@ extern "C" {
 #include <sys/random.h>
 #include <sys/statvfs.h>
 #endif
+
+extern char** environ;
 
 namespace patch::platform {
 namespace {
@@ -83,6 +89,8 @@ Handle open_input(const std::filesystem::path& path) {
     return fd;
 }
 
+Handle open_shared(const std::filesystem::path& path) { return open_input(path); }
+
 Handle open_readback(Handle handle) {
     int fd=fcntl(descriptor(handle),F_DUPFD_CLOEXEC,0);
     system_ok(fd>=0,"duplicate file handle");
@@ -91,6 +99,77 @@ Handle open_readback(Handle handle) {
 
 void close(Handle handle) noexcept {
     if (handle!=invalid_handle) ::close(descriptor(handle));
+}
+
+Program::Program(const std::filesystem::path& program,const std::vector<std::string>& arguments,Handle input) {
+    int ends[2];
+    system_ok(pipe(ends)==0,"create a pipe");
+    UniqueHandle reader(ends[0]);
+    const UniqueHandle writer(ends[1]);
+    for (const auto end:ends) system_ok(fcntl(end,F_SETFD,FD_CLOEXEC)==0,"prepare a pipe");
+    struct Setup {
+        posix_spawn_file_actions_t files;
+        posix_spawnattr_t attributes;
+        Setup() { posix_spawn_file_actions_init(&files); posix_spawnattr_init(&attributes); }
+        ~Setup() { posix_spawn_file_actions_destroy(&files); posix_spawnattr_destroy(&attributes); }
+    } setup;
+    const auto spawn_ok=[](int error) { if (error) throw std::system_error(error,std::generic_category(),"start the program"); };
+    if (input==invalid_handle) spawn_ok(posix_spawn_file_actions_addopen(&setup.files,0,"/dev/null",O_RDONLY,0));
+    else {
+        // Reads elsewhere name their own offsets, so moving this position changes nothing for them.
+        system_ok(lseek(descriptor(input),0,SEEK_SET)==0,"rewind a file");
+        spawn_ok(posix_spawn_file_actions_adddup2(&setup.files,descriptor(input),0));
+    }
+    spawn_ok(posix_spawn_file_actions_adddup2(&setup.files,ends[1],1));
+    spawn_ok(posix_spawn_file_actions_adddup2(&setup.files,ends[1],2));
+#ifdef __APPLE__
+    spawn_ok(posix_spawnattr_setflags(&setup.attributes,POSIX_SPAWN_CLOEXEC_DEFAULT));
+#endif
+    const auto name=program.string();
+    std::vector<char*> argv{const_cast<char*>(name.c_str())};
+    for (const auto& argument:arguments) argv.push_back(const_cast<char*>(argument.c_str()));
+    argv.push_back(nullptr);
+    std::vector<char*> environment;
+    // FFREPORT makes FFmpeg write a log file into the current folder.
+    for (auto** entry=environ;entry && *entry;++entry)
+        if (std::strncmp(*entry,"FFREPORT=",9)) environment.push_back(*entry);
+    environment.push_back(nullptr);
+    pid_t child{};
+    spawn_ok(posix_spawn(&child,name.c_str(),&setup.files,&setup.attributes,argv.data(),environment.data()));
+    process_=child;
+    output_=reader.release();
+}
+
+Program::~Program() {
+    close(output_);
+    if (process_) {
+        kill(pid_t(process_),SIGKILL);
+        while (waitpid(pid_t(process_),nullptr,0)<0 && errno==EINTR) {}
+    }
+}
+
+std::optional<size_t> Program::read(char* data,size_t size,int milliseconds) {
+    pollfd ready{descriptor(output_),POLLIN,0};
+    const auto count=poll(&ready,1,milliseconds);
+    if (count==0 || (count<0 && errno==EINTR)) return {};
+    system_ok(count>0,"wait for a program");
+    const auto received=::read(descriptor(output_),data,size);
+    if (received<0 && errno==EINTR) return {};
+    system_ok(received>=0,"read from a program");
+    return size_t(received);
+}
+
+std::optional<int> Program::wait(int milliseconds) {
+    int status{};
+    for (int waited=0;;waited+=5) {
+        const auto ended=waitpid(pid_t(process_),&status,WNOHANG);
+        if (ended>0) break;
+        system_ok(!ended || errno==EINTR,"wait for a program");
+        if (waited>=milliseconds) return {};
+        usleep(5000);
+    }
+    process_=0;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128+(WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
 
 FileInfo file_info(Handle handle) {

@@ -20,5 +20,6 @@ struct PcmFormat {
 std::vector<std::string_view> speaker_bitmap(uint32_t mask,unsigned channels);
 std::vector<std::string_view> mov_speaker_order(uint32_t layout,unsigned channels);
 std::string_view mov_speaker_label(uint32_t label);
+uint64_t audio_sample_frame(uint64_t sample,uint32_t frame_ticks,uint32_t timescale,uint32_t sample_rate);
 uint64_t audio_sample_boundary(uint64_t frame,uint32_t frame_ticks,uint32_t timescale,uint32_t sample_rate);
 }

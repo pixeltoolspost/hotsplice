@@ -9,6 +9,8 @@ import subprocess
 import sys
 
 binary, fixtures, work = (Path(arg).resolve() for arg in sys.argv[1:4])
+assert sys.argv[4:] in ([], ["--native-only"])
+native_only = "--native-only" in sys.argv[4:]
 work.mkdir()
 
 def run(*args, **kwargs):
@@ -199,8 +201,9 @@ def udta_terminator():
 p = work / "milestone.json"
 p.write_bytes(plan(fixtures / "master.mov"))
 shim = work / "faults.dylib"
-flags = shlex.split(check("pkg-config", "--cflags", "--libs", "libavcodec", "libavutil").decode())
-check("cc", "-Wall", "-Wextra", "-dynamiclib", Path(__file__).with_name("faults.c"), "-o", shim, *flags)
+if not native_only:
+    flags = shlex.split(check("pkg-config", "--cflags", "--libs", "libavcodec", "libavutil").decode())
+    check("cc", "-Wall", "-Wextra", "-dynamiclib", Path(__file__).with_name("faults.c"), "-o", shim, *flags)
 
 def mode():
     for mask, expected in ((0o022, 0o644), (0o027, 0o640), (0o077, 0o600)):
@@ -226,13 +229,19 @@ test("default and faststart identity edits, version 1, independent frame/timing 
 test("nonempty, extended and EOF-sized top-level padding, bounded extents", padding)
 test("square pasp variant and field order, color atom and aspect ratio refusals", descriptions)
 test("four-zero-byte udta terminator preserved", udta_terminator)
-test("published mode honors three umasks", mode)
-test("full filesystem flush attempted, fallback for unsupported", lambda: fault(
-    "fullsync-unsupported", b"test: fullsync candidate", succeeds=True, fallback=True))
-test("full filesystem flush falls back on EOPNOTSUPP", lambda: fault(
-    "fullsync-eopnotsupp", b"test: fullsync candidate", succeeds=True, fallback=True))
-test("full filesystem flush error refuses publication", lambda: fault(
-    "fullsync-error", b"flush verified media", fallback=False))
-test("unsupported rename refuses before copy", lambda: fault("rename-unsupported", b"Choose an APFS destination"))
-test("insufficient free space refuses before copy", lambda: fault("no-space", b"No space left on device"))
+if os.name != "nt":
+    test("published mode honors three umasks", mode)
+else:
+    print("NOT RUN: POSIX output modes cannot be checked on Windows.")
+if native_only:
+    print("NOT RUN: filesystem fault injection requires the macOS shared-test build.")
+else:
+    test("full filesystem flush attempted, fallback for unsupported", lambda: fault(
+        "fullsync-unsupported", b"test: fullsync candidate", succeeds=True, fallback=True))
+    test("full filesystem flush falls back on EOPNOTSUPP", lambda: fault(
+        "fullsync-eopnotsupp", b"test: fullsync candidate", succeeds=True, fallback=True))
+    test("full filesystem flush error refuses publication", lambda: fault(
+        "fullsync-error", b"flush verified media", fallback=False))
+    test("unsupported rename refuses before copy", lambda: fault("rename-unsupported", b"Choose an APFS destination"))
+    test("insufficient free space refuses before copy", lambda: fault("no-space", b"No space left on device"))
 assert not failures, failures

@@ -124,4 +124,20 @@ cineform_movie cfrgb-master.mov testsrc 6 gbrp12le 5
 cineform_movie cfrgb-donor.mov smptehdbars 2 gbrp12le 5
 cineform_movie cfrgba-master.mov testsrc 6 gbrap12le 12
 cineform_movie cfrgba-donor.mov smptehdbars 2 gbrap12le 12
+# Closed groups of four with a B picture that others use, so the order, sync and dependency tables all matter.
+closed_movie() {
+  local name=$1 pattern=$2 frames=$3 groups=keyint=4:min-keyint=4:scenecut=0:open-gop=0:bframes=2
+  shift 3
+  local coding=(-c:v libx264 -threads 1 -x264-params "$groups")
+  [[ $name == h265* ]] && coding=(-c:v libx265 -tag:v hvc1 -x265-params "$groups:pools=1:frame-threads=1:log-level=none")
+  ffmpeg -n -nostdin -v error -f lavfi -i "$pattern=s=64x64:r=24" -f lavfi -i 'sine=f=443:r=48000' -map 0:v -map 1:a -shortest \
+    -frames:v "$frames" "${coding[@]}" -pix_fmt yuv420p \
+    -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +write_colr "$@" "$name"
+}
+for codec in h264 h265; do
+  closed_movie $codec-mov-master.mov testsrc2 12 -c:a pcm_s24le -timecode 01:00:00:00
+  closed_movie $codec-mov-donor.mov smptehdbars 4 -c:a pcm_s24le
+  closed_movie $codec-mp4-master.mov testsrc2 12 -c:a aac -f mp4
+  closed_movie $codec-mp4-donor.mov smptehdbars 4 -c:a aac -f mp4
+done
 rm caption.srt

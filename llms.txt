@@ -1,6 +1,6 @@
 # Hot/Splice
 
-> Free GPL-3.0-only CLI and C library by PixelTools for replacing picture frames or PCM audio in a finished MOV or MXF master. Supported picture formats are ProRes, DNxHD, DNxHR and CineForm (picture fixes only). MXF support covers ProRes and DNx in OP1a and DNx in OP-Atom. It takes one fix at a time. Hot/Splice writes a new file and verifies it before it gets its final name.
+> Free GPL-3.0-only CLI and C library by PixelTools for replacing picture frames or PCM audio in a finished MOV, MP4 or MXF master. Supported MOV picture formats include ProRes, DNxHD, DNxHR and CineForm. H.264 and H.265 are supported in MOV and MP4. MXF support covers ProRes, DNx, XDCAM (MPEG-2, whole groups of pictures), AVC-Intra and JPEG 2000 in OP1a and DNx in OP-Atom. Hot/Splice writes a new file and verifies it before it gets its final name.
 
 - [Install](docs/INSTALL.md)
 - [All guides](docs/README.md)
@@ -17,12 +17,12 @@
 - [CLI reference](docs/CLI.md)
 - [JSON integration and C library](docs/LIBRARY.md)
 - [Supported formats](docs/FORMATS.md)
+- [What works now](ROADMAP.md)
 - [Verification](docs/VERIFICATION.md)
 - [Troubleshooting and refusals](docs/TROUBLESHOOTING.md)
 - [Limits](docs/LIMITS.md)
 - [Warranty, codec, patent and trademark notice](NOTICE)
 - [Agent instructions](AGENTS.md)
 - [MCP setup](docs/AGENT-SETUP.md)
-- [What works now](ROADMAP.md)
 
 - [Several fixes to one master](docs/CLI.md#several-fixes-to-one-master): Preview and run `splice-many`, or use `plan-many` with `apply` and `verify`. Agents can use MCP `plan_many` with one terminal approval.

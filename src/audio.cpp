@@ -2,6 +2,7 @@
 #include "audio.hpp"
 #include "engine.hpp"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <mutex>
@@ -286,8 +287,31 @@ std::vector<unsigned> channel_slots(const Endpoint& endpoint,const PcmFormat& pc
     return slots;
 }
 
+// ST 331 sample bits are stored above the slot and frame flags, below V/U/C/P.
+uint32_t d10_word(const uint8_t* word) {
+    return uint32_t(word[0]) | uint32_t(word[1])<<8 | uint32_t(word[2])<<16 | uint32_t(word[3])<<24;
+}
+
+void unpack_d10(const uint8_t* word,uint8_t* pcm,unsigned width) {
+    const auto value=d10_word(word)>>(28-8*width);
+    for (unsigned byte=0;byte<width;++byte) pcm[byte]=uint8_t(value>>(8*byte));
+}
+
+void put_d10(uint8_t* dest,const uint8_t* pcm,unsigned width,bool status) {
+    const auto shift=28-8*width;
+    const auto replace=((uint32_t{1}<<8*width)-1)<<shift;
+    uint32_t value=d10_word(dest)&~replace;
+    for (unsigned byte=0;byte<width;++byte) value|=uint32_t(pcm[byte])<<(shift+8*byte);
+    if (status) {
+        value&=0x7fffffff;
+        value|=uint32_t(std::popcount(value>>4)%2)<<31;
+    }
+    for (unsigned byte=0;byte<4;++byte) dest[byte]=uint8_t(value>>(8*byte));
+}
+
 void read_movie_samples(const File& file,const Track& track,uint64_t first,uint64_t count,Bytes& buffer) {
-    const auto bytes=track.pcm.frame_bytes();
+    const auto bytes=track.pcm.frame_bytes(),stored=track.stored_audio_frame_bytes();
+    Bytes packed;
     auto chunk=std::upper_bound(track.chunks.begin(),track.chunks.end(),first,
                                 [](uint64_t sample,const Chunk& item) { return sample<item.first; });
     require(chunk!=track.chunks.begin(),"The source audio chunk is missing.");
@@ -298,13 +322,133 @@ void read_movie_samples(const File& file,const Track& track,uint64_t first,uint6
                 "The source audio track does not cover the selected samples.");
         const auto skip=first-chunk->first;
         const auto take=std::min<uint64_t>(count,chunk->count-skip);
-        file.read(chunk->bytes.offset+skip*bytes,buffer.data()+offset,take*bytes);
+        const auto at=chunk->bytes.offset+skip*stored;
+        if (track.d10_aes3) {
+            packed.resize(take*stored);
+            file.read(at,packed.data(),packed.size());
+            const auto width=track.pcm.sample_bytes();
+            for (uint64_t i=0;i<take;++i)
+                for (unsigned channel=0;channel<track.pcm.channels;++channel)
+                    unpack_d10(packed.data()+i*stored+channel*4,buffer.data()+offset+i*bytes+channel*width,width);
+        } else file.read(at,buffer.data()+offset,take*bytes);
         offset+=take*bytes;
         first+=take;
         count-=take;
         ++chunk;
     }
 }
+
+// ST 337 §7.1. Read the carrier in the top 24 bits, with the 16-bit
+// form expanded to that width. The low four bits may be unused in 16/20-bit mode.
+bool supported_carrier(const PcmFormat& pcm) {
+    return !pcm.floating && (pcm.bits==16 || pcm.bits==24 || pcm.bits==32);
+}
+
+uint32_t carrier_word(const Bytes& data,const PcmFormat& pcm,uint64_t frame,unsigned channel) {
+    const auto* word=data.data()+frame*pcm.frame_bytes()+channel*pcm.sample_bytes();
+    const auto value=uint32_t(pcm_integer(word,pcm));
+    if (pcm.bits==16) return (value&0xffff)<<8;
+    return pcm.bits==32 ? value>>8 : value&0xffffff;
+}
+
+template<class PairedWord>
+unsigned burst_mode(uint32_t pa,PairedWord pb) {
+    if (pa==0x96f872 && pb()==0xa54e1f) return 2;
+    if ((pa&0xfffff0)==0x6f8720 && (pb()&0xfffff0)==0x54e1f0) return 1;
+    if ((pa&0xfffff0)==0xf87200 && (pb()&0xfffff0)==0x4e1f00) return 0;
+    return 3;
+}
+
+// Scan the whole stored carrier, including both sides of the requested cut.
+// A preamble can start in an earlier chunk or lie entirely outside the edit.
+template<class ReadLeft,class ReadRight>
+void check_carrier(const PcmFormat& left,const PcmFormat& right,uint64_t samples,
+                   const std::set<unsigned>& selected,bool split,ReadLeft read_left,ReadRight read_right,
+                   std::string_view role,unsigned track,const Callbacks& callbacks,bool d10=false,bool reverse_split=false) {
+    if (!supported_carrier(left) || !supported_carrier(right)) return;
+    std::vector<std::pair<unsigned,unsigned>> pairs;
+    if (d10) {
+        // Inspect every ordered pairing in the physical AES3 slots, including swapped pairs.
+        for (unsigned a=0;a<left.channels;++a)
+            for (unsigned b=0;b<left.channels;++b)
+                if (a!=b && (selected.contains(a) || selected.contains(b))) pairs.emplace_back(a,b);
+    } else {
+        for (unsigned channel=0;channel+1<left.channels;++channel)
+            if (selected.contains(channel) || selected.contains(channel+1)) pairs.emplace_back(channel,channel+1);
+    }
+    if (split) pairs.emplace_back(0,0);
+    const auto frames=block_bytes/std::max(left.frame_bytes(),right.frame_bytes())-3;
+    Bytes left_data,right_data;
+    for (uint64_t first=0;first<samples;first+=std::min<uint64_t>(frames,samples-first)) {
+        callbacks.check();
+        const auto count=std::min<uint64_t>(samples-first,frames+3);
+        left_data.resize(count*left.frame_bytes());
+        read_left(first,count,left_data);
+        if (split) {
+            right_data.resize(count*right.frame_bytes());
+            read_right(first,count,right_data);
+        }
+        const auto left_word=[&](uint64_t frame,unsigned channel) { return carrier_word(left_data,left,frame,channel); };
+        const auto right_word=[&](uint64_t frame,unsigned channel) {
+            return split ? carrier_word(right_data,right,frame,0) : left_word(frame,channel);
+        };
+        const auto check_info=[&](unsigned mode,uint32_t pc,uint32_t pd) {
+            if (((pc>>13)&3)!=mode || !(pd>>(8-4*mode))) return;
+            const auto type=(pc>>8)&0x1f;
+            const std::string kind=type==0x1c ? "Dolby E (SMPTE ST 337)" : "SMPTE ST 337 non-PCM";
+            const auto message=std::string(role)+" "+kind+
+                " preamble detected on audio track "+std::to_string(track+1)+
+                (split ? " paired with track "+std::to_string(track+2) : "")+
+                ". Audio repair on this carrier is refused. Use a workflow that preserves complete coded bursts.";
+            throw Failure(HOTSPLICE_INPUT_REJECTED,message.c_str());
+        };
+        for (uint64_t frame=0;frame<std::min<uint64_t>(frames,count) && frame+1<count;++frame) {
+            if (!split && frame+3<count) {
+                for (const auto channel:selected) {
+                    const auto mode=burst_mode(left_word(frame,channel),[&] { return left_word(frame+1,channel); });
+                    if (mode!=3) check_info(mode,left_word(frame+2,channel),left_word(frame+3,channel));
+                }
+            }
+            for (const auto& [a,b]:pairs) {
+                const auto mode=burst_mode(left_word(frame,a),[&] { return right_word(frame,b); });
+                if (mode!=3) check_info(mode,left_word(frame+1,a),right_word(frame+1,b));
+                if (reverse_split) {
+                    const auto swapped=burst_mode(right_word(frame,b),[&] { return left_word(frame,a); });
+                    if (swapped!=3) check_info(swapped,right_word(frame+1,b),left_word(frame+1,a));
+                }
+            }
+        }
+    }
+}
+
+void check_movie_carriers(const Movie& movie,const std::vector<const Track*>& tracks,
+                          const std::set<std::pair<unsigned,unsigned>>& routes,std::string_view role,
+                          const Callbacks& callbacks) {
+    for (unsigned index=0;index<tracks.size();++index) {
+        std::set<unsigned> selected;
+        for (const auto& [track,channel]:routes)
+            if (track==index) selected.insert(channel);
+        const auto& left=*tracks[index];
+        const auto read_left=[&](uint64_t first,uint64_t count,Bytes& block) {
+            read_movie_samples(movie.file,left,first,count,block);
+        };
+        if (!selected.empty())
+            check_carrier(left.pcm,left.pcm,left.samples,selected,false,read_left,read_left,role,index,callbacks,left.d10_aes3);
+        for (const auto channel:selected)
+            if (left.d10_uneditable&(1u<<channel))
+                throw std::runtime_error(std::string(role)+" D-10 AES3 channel "+std::to_string(channel+1)+
+                    " has invalid parity, status or sample bits, or is marked non-audio. Choose a verified PCM channel.");
+        if (index+1==tracks.size() || left.pcm.channels!=1 ||
+            (selected.empty() && !routes.contains({index+1,0}))) continue;
+        const auto& right=*tracks[index+1];
+        if (right.pcm.channels!=1 || right.pcm.rate!=left.pcm.rate || right.pcm.bits!=left.pcm.bits ||
+            left.media_start!=right.media_start) continue;
+        check_carrier(left.pcm,right.pcm,std::min(left.samples,right.samples),selected,true,read_left,
+            [&](uint64_t first,uint64_t count,Bytes& block) { read_movie_samples(movie.file,right,first,count,block); },
+            role,index,callbacks,false,!movie.mxf && !left.mp4);
+    }
+}
+
 }
 
 const PcmFormat& AudioSplice::donor_format(unsigned track) const {
@@ -380,8 +524,11 @@ AudioSplice::AudioSplice(const Movie& input,const File& source,const AudioSelect
         require(!track.media_start,"The selected master audio track has a leading edit. Export the aligned PCM track first.");
         auto start=selection.start_sample.value_or(0);
         if (selection.start_picture)
-            start=audio_sample_boundary(*selection.start_picture,picture.delta,picture.scale,track.pcm.rate);
+            start=track.d10_aes3 ? track.chunks.at(*selection.start_picture).first :
+                audio_sample_boundary(*selection.start_picture,picture.delta,picture.scale,track.pcm.rate);
         if (selection.start_at_bext) {
+            require(!track.d10_aes3 || (uint64_t(track.pcm.rate)*picture.delta)%picture.scale==0,
+                    "Use a frame or sample position for 525-line D-10 sound with a varying sample count per frame.");
             const auto& timecode=master.tracks[Timecode];
             if (master.timecode_problem) throw std::runtime_error(master.timecode_problem);
             require(wave && wave->time_reference && master.linked_timecode && master.timecode_frames &&
@@ -430,10 +577,17 @@ AudioSplice::AudioSplice(const Movie& input,const File& source,const AudioSelect
         for (const auto& chunk:track.chunks) {
             const auto first=std::max<uint64_t>(start,chunk.first);
             const auto end=std::min(start+length,uint64_t(chunk.first)+chunk.count);
-            const auto width=track.pcm.frame_bytes();
+            const auto width=track.stored_audio_frame_bytes();
             if (first<end) windows.push_back({{chunk.bytes.offset+(first-chunk.first)*width,(end-first)*width},first,edit_index});
         }
     }
+    check_movie_carriers(master,master_tracks,outputs,"Master",callbacks);
+    if (wave) {
+        std::set<unsigned> selected;
+        for (const auto& route:inputs) selected.insert(route.second);
+        const auto read=[&](uint64_t first,uint64_t count,Bytes& block) { read_donor(0,first,count,block); };
+        check_carrier(wave->pcm,wave->pcm,wave->samples,selected,false,read,read,"Donor",0,callbacks);
+    } else check_movie_carriers(*donor_movie,donor_tracks,inputs,"Donor",callbacks);
     std::sort(windows.begin(),windows.end(),[](const Window& a,const Window& b) { return a.bytes.offset<b.bytes.offset; });
 }
 
@@ -444,15 +598,22 @@ void AudioSplice::read_donor(unsigned track,uint64_t first,uint64_t count,Bytes&
 }
 
 void AudioSplice::compose_block(AudioEdit& edit,uint64_t sample_index,uint64_t count,
-                                const uint8_t* original,uint8_t* output,Bytes& donor_data) const {
+                                const uint8_t* original,uint8_t* output,Bytes& donor_data,bool stored) const {
     uint32_t selected=0;
     for (const auto& route:edit.routes) selected|=uint32_t(1)<<route.master_channel;
-    copy_unselected(master_tracks[edit.master_track]->pcm,selected,count,original,output);
-    compose_words(edit,sample_index,count,original,output,donor_data);
+    const auto& track=*master_tracks[edit.master_track];
+    if (stored) copy_unselected(track,selected,count,original,output);
+    else std::copy_n(original,count*track.pcm.frame_bytes(),output);
+    compose_words(edit,sample_index,count,original,output,donor_data,stored);
 }
 
-void AudioSplice::copy_unselected(const PcmFormat& pcm,uint32_t selected,uint64_t count,
+void AudioSplice::copy_unselected(const Track& track,uint32_t selected,uint64_t count,
                                   const uint8_t* original,uint8_t* output) {
+    if (track.d10_aes3) {
+        std::copy_n(original,count*track.stored_audio_frame_bytes(),output);
+        return;
+    }
+    const auto& pcm=track.pcm;
     const auto width=pcm.frame_bytes(),word=pcm.sample_bytes();
     for (unsigned channel=0;channel<pcm.channels;++channel) {
         if (selected & (uint32_t(1)<<channel)) continue;
@@ -464,9 +625,12 @@ void AudioSplice::copy_unselected(const PcmFormat& pcm,uint32_t selected,uint64_
 }
 
 void AudioSplice::compose_words(AudioEdit& edit,uint64_t sample_index,uint64_t count,
-                                const uint8_t* original,uint8_t* output,Bytes& donor_data) const {
-    const auto& pcm=master_tracks[edit.master_track]->pcm;
-    const auto dst_width=pcm.frame_bytes(),word=pcm.sample_bytes();
+                                const uint8_t* original,uint8_t* output,Bytes& donor_data,bool stored) const {
+    const auto& track=*master_tracks[edit.master_track];
+    const auto& pcm=track.pcm;
+    const bool packed=stored && track.d10_aes3;
+    const auto dst_width=packed ? track.stored_audio_frame_bytes() : pcm.frame_bytes(),word=pcm.sample_bytes();
+    const auto stride=packed ? 4 : word;
     const auto donor_first=edit.donor_start+sample_index-edit.start;
     std::optional<unsigned> current_donor;
     for (const auto& route:edit.routes) {
@@ -479,13 +643,15 @@ void AudioSplice::compose_words(AudioEdit& edit,uint64_t sample_index,uint64_t c
         const bool swap=input.big_endian!=pcm.big_endian;
         for (uint64_t i=0;i<count;++i) {
             const auto* source=donor_data.data()+i*width+route.donor_channel*word;
-            const auto at=i*dst_width+route.master_channel*word;
-            auto* destination=output+at;
+            const auto at=i*dst_width+route.master_channel*stride;
+            std::array<uint8_t,4> plain{},old{};
+            auto* destination=packed ? plain.data() : output+at;
             const auto sample=sample_index+i;
             const auto from_start=sample-edit.start,from_end=edit.end-1-sample;
             if (from_start<edit.fade_in || from_end<edit.fade_out) {
                 const bool entry=from_start<edit.fade_in;
-                const auto master_word=pcm_integer(original+at,pcm),donor_word=pcm_integer(source,input);
+                if (packed) unpack_d10(original+at,old.data(),word);
+                const auto master_word=pcm_integer(packed ? old.data() : original+at,pcm),donor_word=pcm_integer(source,input);
                 const auto mixed=fade_word(master_word,donor_word,int64_t(entry ? from_start : from_end),
                                            int64_t((entry ? edit.fade_in : edit.fade_out)-1));
                 edit.changed_from_master+=mixed!=master_word;
@@ -493,6 +659,7 @@ void AudioSplice::compose_words(AudioEdit& edit,uint64_t sample_index,uint64_t c
                 put_pcm_integer(destination,mixed,pcm);
             } else if (swap) std::reverse_copy(source,source+word,destination);
             else std::copy_n(source,word,destination);
+            if (packed) put_d10(output+at,plain.data(),word,track.d10_status);
         }
     }
 }
@@ -537,8 +704,7 @@ void AudioSplice::write(const std::function<void(const Bytes&,size_t)>& emit,con
     for (const auto& window:windows) {
         unchanged(window.bytes.offset);
         auto& edit=edits[window.edit];
-        const auto& pcm=master_tracks[edit.master_track]->pcm;
-        const auto dst_width=pcm.frame_bytes();
+        const auto dst_width=master_tracks[edit.master_track]->stored_audio_frame_bytes();
         uint64_t frames=window.bytes.size/dst_width;
         auto sample_index=window.first;
         while (frames) {
@@ -582,7 +748,7 @@ std::vector<FadeLevels> AudioSplice::measure_fades(const File* candidate,const C
                 const auto end_byte=(end-pos)*width;
                 std::copy_n(before.data(),first_byte,after.data());
                 if (start<end)
-                    compose_block(edit,start,end-start,before.data()+first_byte,after.data()+first_byte,donor_data);
+                    compose_block(edit,start,end-start,before.data()+first_byte,after.data()+first_byte,donor_data,false);
                 std::copy_n(before.data()+end_byte,count*width-end_byte,after.data()+end_byte);
             }
             corrected.add(after,size_t(count));
@@ -627,7 +793,8 @@ std::vector<RequestedAudio> AudioSplice::resolve_request(const AudioSelection& r
             return uint64_t(sample);
         };
         auto start=requested.start_sample.value_or(0);
-        if (requested.start_picture) start=sample_at(*requested.start_picture);
+        if (requested.start_picture)
+            start=track.d10_aes3 ? track.chunks.at(*requested.start_picture).first : sample_at(*requested.start_picture);
         if (requested.start_at_bext) {
             const auto origin=sample_at(master.timecode);
             require(*wave->time_reference>=origin,"The expected Broadcast WAVE position starts before the master.");

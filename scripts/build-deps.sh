@@ -84,6 +84,9 @@ configure=(--prefix="$ffmpeg_prefix" --disable-gpl --enable-version3 --disable-n
     "${link[@]}")
 # Bash 3.2 treats an empty array as unset under nounset.
 configure+=("${cross[@]+${cross[@]}}")
+if [[ "$shared" == OFF ]]; then
+    configure+=(--disable-debug)
+fi
 printf '%q ' ./configure "${configure[@]}" > "$work/ffmpeg-configure.txt"
 printf '\n' >> "$work/ffmpeg-configure.txt"
 (cd ffmpeg-9.0.2

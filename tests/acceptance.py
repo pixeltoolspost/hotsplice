@@ -16,8 +16,9 @@ import time
 binary = Path(sys.argv[1]).resolve()
 fixtures = Path(sys.argv[2]).resolve()
 work = Path(sys.argv[3]).resolve()
-full_decode = sys.argv[4:] == ["--full-decode"]
-assert not sys.argv[4:] or full_decode
+flags = sys.argv[4:]
+assert len(flags) == len(set(flags)) and set(flags) <= {"--full-decode", "--native-only"}
+full_decode = "--full-decode" in flags
 verification = "full-decode" if full_decode else "seam-decode"
 option = ["--full-decode"] if full_decode else []
 work.mkdir()
@@ -120,7 +121,13 @@ t = probe(out, "d:0")
 assert len(v) == 240 and all(int(x["pts"]) == 512*i and int(x["duration"]) == 512
                              for i, x in enumerate(v))
 assert sum(int(item["size"]) for item in a) == 480000*6
-assert len(t) == 1 and int(t[0]["duration"]) == 122880 and int(t[0]["size"]) == 4
+source_t = probe(master, "d:0")
+def time_base(path):
+    data = call("ffprobe", "-v", "error", "-select_streams", "d:0", "-show_entries",
+                "stream=time_base", "-of", "json", path)
+    return Fraction(json.loads(data)["streams"][0]["time_base"])
+assert len(t) == len(source_t) == 1 and int(t[0]["size"]) == int(source_t[0]["size"]) == 4
+assert int(t[0]["duration"]) * time_base(out) == int(source_t[0]["duration"]) * time_base(master) == 10
 assert [x["size"] for x in v[72:96]] == [x["size"] for x in probe(donor, "v:0")]
 assert [x["size"] for x in v[72:96]] != [x["size"] for x in probe(master, "v:0")[72:96]]
 for f in v+a+t:
@@ -174,7 +181,8 @@ truncated = work / "truncated.mov"
 with truncated.open("xb") as file:
     file.write(master.read_bytes()[:-91])
 call(binary,"inspect",truncated,fails="invalid top-level atom extent")
-call(binary,"inspect",modified("unknown-atom",master,4,b"moof"),fails="unsupported top-level atom")
+call(binary,"inspect",modified("unknown-atom",master,4,b"abcd"),fails="unsupported top-level atom")
+call(binary,"inspect",modified("fragment",master,4,b"moof"),fails="This is a fragmented movie")
 ref = find_from_end(master,b"url \x00\x00\x00\x01")
 call(binary,"inspect",modified("external-ref",master,ref+7),fails="external or unsupported")
 co = find_from_end(master,b"stco")
@@ -215,6 +223,10 @@ call(binary,"apply",noncanonical,missing,fails="edited")
 assert not missing.exists()
 clean()
 print("PASS malformed, truncated, external, out-of-bounds, incompatible, stale, alias and existing-file cases")
+
+if "--native-only" in flags:
+    print("NOT RUN: fault injection requires macOS and shared-test dependencies.")
+    sys.exit(0)
 
 shim = work / "faults.dylib"
 flags = shlex.split(call("pkg-config","--cflags","--libs","libavcodec","libavutil").decode())

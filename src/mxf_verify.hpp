@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
-#include "internal.hpp"
+#include "proof.hpp"
 
 namespace patch {
 struct Callbacks;
 
-// Samples of one programme sound track that an approved edit may change.
+// Samples of one channel that an approved edit may change.
 struct SoundChange {
     unsigned track{};          // zero-based, in programme order
     uint64_t start{},end{};    // sample frames
-    std::vector<unsigned> channels;
+    unsigned channel{};
 };
 
 // Where one PCM track's samples lie in the file, in programme order.
@@ -19,11 +19,13 @@ struct StoredSound {
     unsigned channels{},frame_bytes{};
     uint64_t samples{};
     std::vector<Run> runs;
+    bool d10{};
 };
 
 // These checks read the files alone. They use neither the MXF reader nor the
 // layout planner, so a fault in either one cannot hide itself here.
 std::vector<StoredSound> stored_mxf_sounds(const File& file,const Callbacks& callbacks);
-void verify_mxf_picture(const File& master,const File& donor,const File& output,Range range,const Callbacks& callbacks);
-void verify_mxf_sound(const File& master,const File& output,const std::vector<SoundChange>& changes,const Callbacks& callbacks);
+// Every byte of the output, against the master, the fixes and the offsets that follow from both.
+void verify_mxf(const File& master,const File& output,const std::vector<PictureRequest>& pictures,
+                const std::vector<SoundChange>& sounds,const Callbacks& callbacks,bool reset_pse=false,bool opaque_picture=false);
 }

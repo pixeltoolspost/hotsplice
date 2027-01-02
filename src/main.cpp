@@ -31,10 +31,12 @@
 namespace {
 constexpr std::string_view command_name=MEDIA_PATCH_CLI_NAME;
 constexpr std::string_view issue_line="Bugs and ideas: https://github.com/pixeltoolspost/hotsplice/issues/new/choose";
+constexpr const char* author_credit="Developed by Jason Bowdach. Published by PixelTools.";
 constexpr const char* as_is_notice=
     "Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. "
     "Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery.";
 constexpr std::string_view full_notice_line="Full notice, codecs, patents and trademarks: https://github.com/pixeltoolspost/hotsplice/blob/main/NOTICE";
+constexpr const char* repair_notice="Earlier QC results, such as photosensitivity or loudness tests, and any sidecar checksum no longer describe the new file.";
 constexpr std::string_view delivery_advice=
     "Watch and listen to both joins, then check the new file in your own editing and QC tools before delivery.\n";
 
@@ -69,11 +71,11 @@ void usage(std::ostream& out) {
        <<"  "<<command_name<<" describe INPUT\n"
        <<"  "<<command_name<<" check-donor MASTER DONOR\n"
        <<"  "<<command_name<<" timecode INPUT LABEL [--slate-offset FRAMES]\n"
-       <<"  "<<command_name<<" plan MASTER DONOR FIRST END DONOR_FIRST\n"
-       <<"  "<<command_name<<" plan-many MASTER FIXES.json\n"
+       <<"  "<<command_name<<" plan [--all-levels] MASTER DONOR FIRST END DONOR_FIRST\n"
+       <<"  "<<command_name<<" plan-many [--all-levels] MASTER FIXES.json\n"
        <<"  "<<command_name<<" splice-many [--full-decode] [--accept-levels] MASTER FIXES.json OUTPUT\n"
        <<"  "<<command_name<<" apply [--full-decode] [--accept-levels] PLAN OUTPUT\n"
-       <<"  "<<command_name<<" verify [--full-decode] PLAN OUTPUT\n"
+       <<"  "<<command_name<<" verify [--full-decode] [--archive PLAN_SHA256 OUTPUT_SHA256] PLAN OUTPUT\n"
        <<"  "<<command_name<<" batch [--full-decode] SPLICE_LIST.json\n"
        <<"\nAdd --json for a result on stdout and JSON progress events on stderr.\n"
        <<"Add --dry-run to preview a patch without writing any files.\n"
@@ -93,13 +95,14 @@ constexpr CommandHelp help_entries[]{
     {"about","","Show the version and license notice.","about"},
     {"inspect","INPUT","Show the media format, timecode and tracks. With --json, include the input identity.","inspect master.mov"},
     {"describe","INPUT [--expect-codec NAME] [--expect-rate RATE] [--expect-raster NAME]","Show the media format, timecode and tracks. Optionally check picture delivery settings.","describe master.mov"},
+    {"export-command","MASTER","Print a suggested FFmpeg command for a supported master.","export-command master.mov"},
     {"check-donor","MASTER DONOR","Check whether the donor can replace pictures in this master.","check-donor master.mov fix.mov"},
     {"timecode","INPUT LABEL [--slate-offset FRAMES]","Resolve a covered timecode label to a zero-based frame.","timecode master.mov 01:00:03:00 --slate-offset -2"},
-    {"plan","MASTER DONOR FIRST END DONOR_FIRST","Create a picture plan. FIRST and DONOR_FIRST are included. END is excluded.","plan master.mov fix.mov 72 96 0 > patch.json"},
-    {"plan-many","MASTER FIXES.json","Check a list of 2 to 32 picture and sound fixes and create one saved plan. Needs a MOV master.","plan-many master.mov fixes.json > repairs.json"},
-    {"splice-many","MASTER FIXES.json OUTPUT","Make 2 to 32 picture and sound fixes from a list and write one new master. Needs a MOV master. Use --dry-run to preview.","splice-many --dry-run master.mov fixes.json corrected.mov"},
+    {"plan","[--all-levels] MASTER DONOR FIRST END DONOR_FIRST","Create a picture plan. FIRST and DONOR_FIRST are included. END is excluded.","plan master.mov fix.mov 72 96 0 > patch.json"},
+    {"plan-many","[--all-levels] MASTER FIXES.json","Check a list of 2 to 32 picture and sound fixes and create one saved plan.","plan-many master.mov fixes.json > repairs.json"},
+    {"splice-many","MASTER FIXES.json OUTPUT","Make 2 to 32 picture and sound fixes from a list and write one new master. Use --dry-run to preview.","splice-many --dry-run master.mov fixes.json corrected.mov"},
     {"apply","PLAN OUTPUT","Write and verify a saved plan. Use --dry-run to preview it.","apply patch.json corrected.mov"},
-    {"verify","PLAN OUTPUT","Check an existing movie against a saved plan.","verify --full-decode patch.json corrected.mov"},
+    {"verify","[--archive PLAN_SHA256 OUTPUT_SHA256] [--source-map MAP.json] PLAN OUTPUT","Check an existing movie against a saved plan.","verify --full-decode patch.json corrected.mov"},
     {"batch","LIST.json","Apply jobs in order. Each job needs master, patch, at, and output. Use --dry-run to preview the jobs.","batch --dry-run jobs.json"},
     {"splice","-i MASTER -patch DONOR [-at POSITION] OUTPUT","Replace pictures. Use --dry-run to preview. If the picture counts match, -at defaults to frame zero.","splice -i master.mov -patch fix.mov -at 72 corrected.mov"},
     {"audio","-i MASTER -audio DONOR [-map-a DEST=SOURCE] [-at POSITION | -at-sample N] [--fade SAMPLES] OUTPUT","Insert a short PCM WAV or MOV fix into the master. Use -from-sample for a donor offset, -samples for length, or -at bext for Broadcast WAVE placement. Use --fade to blend the edges of an integer PCM fix and --dry-run to preview.","audio -i master.mov -audio dialogue-fix.wav -map-a 1.1=1.1 -at 01:00:03:00 corrected.mov"},
@@ -107,7 +110,7 @@ constexpr CommandHelp help_entries[]{
 
 std::string command_error(std::string_view word) {
     std::string message="Unknown command or option "+std::string(word)+".";
-    constexpr std::string_view options[]{"--json","--help","--version","--progress","--verbose","--dry-run","--full-decode","--accept-levels",
+    constexpr std::string_view options[]{"--json","--help","--version","--progress","--verbose","--dry-run","--full-decode","--picture-check","--accept-levels","--all-levels","--archive","--source-map","--pse-not-tested",
         "--slate-offset","-i","-patch","-audio","-at","-at-sample","-from-sample","-samples","-map-a","--fade",
         "--at","--map","--in","--out","--duration","--source-in","--track","--expect-codec","--expect-rate","--expect-raster"};
     size_t closest=3;
@@ -185,8 +188,19 @@ std::string help_text(std::string_view name) {
             out<<"Run "<<command_name<<" help shorthand for editor entry and aliases.\n";
         if (name=="splice" || name=="splice-many" || name=="apply")
             out<<"Hot/Splice stops when the levels of a picture fix look wrong. Add --accept-levels to keep them.\n";
+        if (name=="plan" || name=="plan-many" || name=="splice" || name=="splice-many" || name=="apply" || name=="batch")
+            out<<"Use --all-levels to check every inserted picture in longer fixes when Hot/Splice can decode them.\n";
+        if (name=="plan" || name=="plan-many" || name=="splice" || name=="splice-many" || name=="batch")
+            out<<"Use --pse-not-tested to mark the UK DPP PSE result Not tested after a picture repair. Hot/Splice never runs a PSE test.\n";
+        if (name=="verify")
+            out<<"For archive copies, use --archive PLAN_SHA256 OUTPUT_SHA256 with saved checksums. Add --source-map MAP.json to remap input paths.\n";
         if (name=="splice" || name=="splice-many" || name=="audio" || name=="apply" || name=="verify" || name=="batch")
             out<<"Use --full-decode to compare every picture and --progress for estimates. Press Ctrl+C to cancel.\n";
+        if (name=="splice" || name=="splice-many" || name=="apply" || name=="verify" || name=="batch")
+            out<<"Hot/Splice can't decode H.264, H.265, XDCAM, AVC-Intra or JPEG 2000. For those masters, add\n"
+                 "--picture-check ffmpeg to compare every picture with the FFmpeg on this computer. On a Mac,\n"
+                 "--picture-check apple does the same for MOV and MP4. D-10/IMX and UHD AVC picture repairs\n"
+                 "require --picture-check ffmpeg when writing or verifying a file.\n";
         out<<"Use --json for machine-readable results and progress.\n\nExample\n  "<<command_name<<' '<<it->example<<'\n';
     }
     return out.str();
@@ -194,12 +208,42 @@ std::string help_text(std::string_view name) {
 
 struct ApplyOptions {
     uint32_t flags=0;
+    const char* picture_check=nullptr;
+    const char *plan_hash=nullptr,*output_hash=nullptr,*source_map=nullptr;
+    bool verify_only=false;
 
-    bool accept(std::string_view arg) {
+    // Takes the option at argv[i], and its value if it has one. Positions from end on aren't options.
+    bool accept(const char* const* argv,int end,int& i) {
+        const std::string_view arg=argv[i];
+        if (arg=="--picture-check") {
+            if (picture_check) throw std::runtime_error("duplicate --picture-check");
+            if (i+1>=end || !*argv[i+1] || *argv[i+1]=='-')
+                throw std::runtime_error("Name a decoder after --picture-check: apple, ffmpeg, or the full path to an FFmpeg program.");
+            picture_check=argv[++i];
+            flags|=HOTSPLICE_PICTURE_CHECK;
+            return true;
+        }
         if (arg=="--full-decode") {
             if (flags & HOTSPLICE_FULL_DECODE)
                 throw std::runtime_error("duplicate --full-decode");
             flags|=HOTSPLICE_FULL_DECODE;
+            return true;
+        }
+        if (arg=="--all-levels") {
+            if (flags&HOTSPLICE_ALL_LEVELS) throw std::runtime_error("duplicate --all-levels");
+            flags|=HOTSPLICE_ALL_LEVELS;
+            return true;
+        }
+        if (verify_only && arg=="--archive") {
+            if (plan_hash || i+2>=end) throw std::runtime_error("Use --archive once, followed by the saved plan and output SHA-256 digests.");
+            plan_hash=argv[++i];
+            output_hash=argv[++i];
+            flags|=HOTSPLICE_ARCHIVE_VERIFY;
+            return true;
+        }
+        if (verify_only && arg=="--source-map") {
+            if (source_map || i+1>=end) throw std::runtime_error("Name one JSON source map after --source-map.");
+            source_map=argv[++i];
             return true;
         }
         if (arg=="--accept-levels") {
@@ -260,7 +304,7 @@ void parse_splice(int argc,const char* const* argv,hotsplice_request_v1& request
             take(value,arg,i);
             picture_track(value,editor);
         } else if (i+1<argc-1 && range_option(arg,argv[i+1],editor.range)) ++i;
-        else if (!options.accept(arg)) throw std::runtime_error(command_error(arg));
+        else if (!options.accept(argv,argc-1,i)) throw std::runtime_error(command_error(arg));
     }
     std::string_view output=argv[argc-1];
     check_output_name(output);
@@ -277,6 +321,7 @@ void parse_splice(int argc,const char* const* argv,hotsplice_request_v1& request
     request.position=at;
     request.output=argv[argc-1];
     request.flags=options.flags;
+    request.picture_check=options.picture_check;
 }
 
 void parse_audio(int argc,const char* const* argv,hotsplice_request_v1& request,std::string& routes,
@@ -291,7 +336,7 @@ void parse_audio(int argc,const char* const* argv,hotsplice_request_v1& request,
     ApplyOptions options;
     for (int i=1;i<argc-1;++i) {
         const std::string_view arg=argv[i];
-        if (options.accept(arg)) continue;
+        if (options.accept(argv,argc-1,i)) continue;
         const auto found=std::find_if(std::begin(names),std::end(names),[&](const auto& name) { return name.first==arg; });
         if (found==std::end(names)) throw std::runtime_error(command_error(arg));
         const auto option=found->second;
@@ -331,6 +376,7 @@ void parse_audio(int argc,const char* const* argv,hotsplice_request_v1& request,
     request.output=argv[argc-1];
     request.input=routes.c_str();
     request.flags=options.flags;
+    request.picture_check=options.picture_check;
     if (used.test(SampleStart)) request.flags|=HOTSPLICE_AUDIO_SAMPLE_START;
     if (used.test(Fade)) request.flags|=HOTSPLICE_AUDIO_FADE;
 }
@@ -474,6 +520,59 @@ bool writes_or_verifies(uint32_t operation) {
            operation==HOTSPLICE_SPLICE_MANY;
 }
 
+std::string json_text(json_object* object,const char* name) {
+    json_object* value{};
+    return json_object_object_get_ex(object,name,&value) ? json_object_get_string(value) : "";
+}
+
+// Nothing for masters that Hot/Splice decodes itself.
+std::string picture_check_status(json_object* receipt) {
+    json_object* check{};
+    return receipt && json_object_object_get_ex(receipt,"picture_check",&check) ? json_text(check,"status") : "";
+}
+
+std::string picture_check_line(const char* text) {
+    const std::unique_ptr<json_object,decltype(&json_object_put)> receipt(text ? json_tokener_parse(text) : nullptr,json_object_put);
+    json_object *jobs{},*check{};
+    if (receipt && json_object_object_get_ex(receipt.get(),"jobs",&jobs)) {
+        std::string found;
+        for (size_t i=0;i<json_object_array_length(jobs);++i) {
+            const auto status=picture_check_status(json_object_array_get_idx(jobs,i));
+            if (!status.empty()) found=status;
+        }
+        // One setting covers the whole batch.
+        if (found=="checked") return "Picture check passed for every job. Every picture matches its master or its fix.\n";
+        return found.empty() ? "" : "Picture check: not done. No decoder has looked at the pictures Hot/Splice can't decode.\n";
+    }
+    const auto status=picture_check_status(receipt.get());
+    if (status=="not_checked") return "Picture check: not done. No decoder has looked at these pictures.\n";
+    if (status!="checked") return {};
+    json_object_object_get_ex(receipt.get(),"picture_check",&check);
+    return "Picture check passed. "+json_text(check,"decoder")+" ("+json_text(check,"version")+") decoded all "+
+           json_text(check,"pictures")+" pictures, and each one matches the master or the fix.\n";
+}
+
+std::string levels_line(json_object* receipt) {
+    json_object* check{};
+    if (!receipt || !json_object_object_get_ex(receipt,"levels_check",&check)) return {};
+    return "Levels check examined "+json_text(check,"checked")+" of "+json_text(check,"inserted")+" inserted pictures.\n";
+}
+
+void print_broadcast_notes(json_object* report) {
+    if (!report) return;
+    json_object *label{},*warnings{};
+    if (json_object_object_get_ex(report,"broadcast_label",&label)) std::cerr<<json_object_get_string(label)<<'\n';
+    if (json_object_object_get_ex(report,"broadcast_warnings",&warnings))
+        for (size_t i=0;i<json_object_array_length(warnings);++i)
+            std::cerr<<"Warning: "<<json_object_get_string(json_object_array_get_idx(warnings,i))<<'\n';
+}
+
+void print_output_md5(json_object* receipt) {
+    if (!receipt) return;
+    const auto md5=json_text(receipt,"output_md5");
+    if (!md5.empty()) std::cerr<<"Output MD5 "<<md5<<'\n';
+}
+
 void plain_completion(const hotsplice_request_v1& request,const char* receipt) {
     if (request.operation==HOTSPLICE_SPLICE_AUDIO) {
         auto* report=receipt ? json_tokener_parse(receipt) : nullptr;
@@ -487,18 +586,40 @@ void plain_completion(const hotsplice_request_v1& request,const char* receipt) {
             std::cerr<<" starting at sample "<<json_object_get_uint64(first);
         else if (tracks>1) std::cerr<<" on "<<tracks<<" tracks";
         if (request.flags&HOTSPLICE_AUDIO_FADE) std::cerr<<" with fades";
-        std::cerr<<". Verified the picture and the rest of the audio.\n"<<delivery_advice;
+        const auto picture_note=report ? json_text(report,"picture_note") : std::string{};
+        if (picture_note.empty()) std::cerr<<". Verified the picture and the rest of the audio.\n";
+        else std::cerr<<". Verified the rest of the audio. "<<picture_note<<'\n';
+        std::cerr<<delivery_advice;
         if (request.flags&HOTSPLICE_AUDIO_FADE)
             std::cerr<<"Overlapping sounds can cancel each other during a fade. Listen to both joins. Use --json for peak and loudness results.\n";
+        print_output_md5(report);
+        print_broadcast_notes(report);
         if (report) json_object_put(report);
         return;
     }
     if (request.operation==HOTSPLICE_BATCH) {
-        std::cerr<<"Batch finished. Each output was verified before publication.\n"<<delivery_advice;
+        const std::unique_ptr<json_object,decltype(&json_object_put)> report(receipt ? json_tokener_parse(receipt) : nullptr,json_object_put);
+        json_object* jobs{};
+        if (report && json_object_object_get_ex(report.get(),"jobs",&jobs)) {
+            for (size_t i=0;i<json_object_array_length(jobs);++i) {
+                auto* job=json_object_array_get_idx(jobs,i);
+                if (const auto line=levels_line(job); !line.empty()) std::cerr<<"Job "<<i+1<<". "<<line;
+                print_output_md5(job);
+                print_broadcast_notes(job);
+            }
+        }
+        std::cerr<<"Batch finished. Each output was verified before publication.\n"<<picture_check_line(receipt)<<delivery_advice;
         return;
     }
     if (request.operation==HOTSPLICE_VERIFY) {
-        std::cerr<<"The movie matches the saved plan. That shows what was copied. It can't show that the fix is right or that the file meets a delivery spec.\n";
+        if (request.flags&HOTSPLICE_ARCHIVE_VERIFY)
+            std::cerr<<"Verified the archive copy by content. The full output SHA-256 matched. Use --json for source paths.\n";
+        std::cerr<<"The movie matches the saved plan. That shows what was copied. It can't show that the fix is right or that the file meets a delivery spec.\n"
+                 <<picture_check_line(receipt);
+        const std::unique_ptr<json_object,decltype(&json_object_put)> report(
+            receipt ? json_tokener_parse(receipt) : nullptr,json_object_put);
+        print_output_md5(report.get());
+        print_broadcast_notes(report.get());
         return;
     }
     auto* report=receipt ? json_tokener_parse(receipt) : nullptr;
@@ -509,8 +630,11 @@ void plain_completion(const hotsplice_request_v1& request,const char* receipt) {
         std::cerr<<"Fixed "<<frames<<(frames==1 ? " frame starting at " : " frames starting at ");
         if (json_object_object_get_ex(report,"first_timecode",&label)) std::cerr<<json_object_get_string(label);
         else std::cerr<<"frame "<<json_object_get_uint64(first);
-        std::cerr<<". Verified the rest of the picture and sound.\n"<<delivery_advice;
-    } else std::cerr<<"Wrote and verified the new master.\n"<<delivery_advice;
+        std::cerr<<". Verified the rest of the picture and sound.\n"<<picture_check_line(receipt)<<delivery_advice;
+    } else std::cerr<<"Wrote and verified the new master.\n"<<picture_check_line(receipt)<<delivery_advice;
+    std::cerr<<levels_line(report);
+    print_output_md5(report);
+    print_broadcast_notes(report);
     if (report) json_object_put(report);
 }
 
@@ -518,7 +642,7 @@ std::vector<const char*> command_options(int argc,const char* const* argv,size_t
     std::vector<const char*> paths;
     for (int i=2;i<argc;++i) {
         if (std::string_view(argv[i]).starts_with('-')) {
-            if (!options.accept(argv[i])) throw std::runtime_error(command_error(argv[i]));
+            if (!options.accept(argv,argc,i)) throw std::runtime_error(command_error(argv[i]));
         } else paths.push_back(argv[i]);
     }
     if (paths.size()!=positional)
@@ -588,7 +712,9 @@ std::string plain_error(int status,const char* detail,const std::string& missing
 // The first input that isn't there. Other open failures keep the general message.
 std::string missing_input(const hotsplice_request_v1& request) {
     const bool audio=request.operation==HOTSPLICE_SPLICE_AUDIO;
-    for (const auto* path:{request.master,request.patch,audio || request.flags&HOTSPLICE_PLAN_TEXT ? nullptr : request.input}) {
+    for (const auto* path:{request.flags&HOTSPLICE_ARCHIVE_VERIFY ? request.position : request.master,
+                           request.flags&HOTSPLICE_ARCHIVE_VERIFY ? request.output : request.patch,
+                           audio || request.flags&HOTSPLICE_PLAN_TEXT ? nullptr : request.input}) {
         std::error_code error;
         if (path && !std::filesystem::exists(patch::platform::from_utf8(path),error)) return path;
     }
@@ -610,6 +736,8 @@ void batch_failure(const char* receipt) {
         const auto finished=json_object_get_uint64(completed);
         std::cerr<<"Job "<<json_object_get_uint64(failed)+1<<" failed. "<<finished
                  <<(finished==1 ? " job" : " jobs")<<" finished before it. Later jobs weren't started.\n";
+        json_object* failure{};
+        if (json_object_object_get_ex(report,"failed_result",&failure)) std::cerr<<levels_line(failure);
     }
     if (report) json_object_put(report);
 }
@@ -627,11 +755,14 @@ std::string read_plan_input() {
     return std::string(input.data(),size);
 }
 
-void json_result(int status,const char* data,const char* message,bool plan=false,bool include_notice=false) {
+void json_result(int status,const char* data,const char* message,bool plan=false,bool include_notice=false,bool repaired=false,
+                 const char* plan_findings=nullptr) {
     std::cout<<"{\"version\":1,\"status\":"<<status<<",\"result\":"<<(data?data:"null")
              <<",\"message\":"<<quote(message);
     if (plan && !status && data) std::cout<<",\"plan_text\":"<<quote(data);
+    if (plan_findings && *plan_findings) std::cout<<",\"findings\":"<<plan_findings;
     if (include_notice) std::cout<<",\"notice\":"<<quote(as_is_notice);
+    if (repaired) std::cout<<",\"repair_notice\":"<<quote(repair_notice);
     if (status) {
         const char* code="internal_error";
         switch (status) {
@@ -825,13 +956,55 @@ static int guided(const char* invoked) {
     std::vector<const char*> argv;
     for (const auto& arg:args) argv.push_back(arg.c_str());
     patch::PreviewBinding binding;
+#ifdef __APPLE__
+    constexpr std::string_view check_question="Hot/Splice can't decode this master's pictures. A decoder on this Mac can compare every one, "
+        "which takes longer. Type apple or ffmpeg to add that check, or press Enter to go without it.";
+#else
+    constexpr std::string_view check_question="Hot/Splice can't decode this master's pictures. FFmpeg can compare every one if it's on this "
+        "computer, which takes longer. Type ffmpeg to add that check, or press Enter to go without it.";
+#endif
+    std::string decoder;
+    bool asked=false,pse_asked=false;
     for (;;) {
         argv.push_back("--dry-run");
         binding.levels_warning.clear();
         binding.accepted_levels.clear();
         const auto preview=run(int(argv.size()),argv.data(),&binding);
         argv.pop_back();
+        const auto remove_check=[&] { argv.erase(argv.end()-3,argv.end()-1); };
+        if (preview==HOTSPLICE_INVALID_ARGUMENT && decoder.empty() && binding.picture_check_required) {
+            if (!prompt("This repair requires FFmpeg. Type ffmpeg or enter the full path to FFmpeg. Press Enter to cancel.",line))
+                return 0;
+            decoder=guided_path(line);
+            if (decoder.empty()) return 0;
+            argv.insert(argv.end()-1,{"--picture-check",decoder.c_str()});
+            continue;
+        }
+        if (preview && preview!=HOTSPLICE_CANCELLED && !decoder.empty() && !binding.picture_check_required) {
+            // The reason is on screen. Go back to the preview without the check and ask again.
+            remove_check();
+            decoder.clear();
+            asked=false;
+            continue;
+        }
         if (preview) return preview==HOTSPLICE_CANCELLED ? 130 : 1;
+        if (binding.pictures_unchecked && !asked) {
+            asked=true;
+            if (!prompt(check_question,line)) return 0;
+            decoder=guided_path(line);
+            if (!decoder.empty()) {
+                argv.insert(argv.end()-1,{"--picture-check",decoder.c_str()});
+                continue;
+            }
+        }
+        if (binding.pse_reset_available && !pse_asked) {
+            pse_asked=true;
+            if (!prompt("Mark the new MXF's UK DPP PSE result Not tested? Type yes to reset it, or press Enter to keep it.",line)) return 0;
+            if (accepted(line)) {
+                argv.insert(argv.begin()+1,"--pse-not-tested");
+                continue;
+            }
+        }
         if (!binding.levels_warning.empty()) {
             if (!prompt(levels_question,line) || !accepted(line)) {
                 std::cout<<"Cancelled. Nothing was written.\n";
@@ -886,7 +1059,7 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
     bool json=false;
     bool detailed=false;
     bool preview=false;
-    bool verbose=false;
+    bool verbose=false,pse_not_tested=false,duplicate_pse=false;
     bool duplicate_preview=false;
     bool duplicate_json=false,duplicate_progress=false;
     std::vector<const char*> arguments{argv[0]};
@@ -900,6 +1073,9 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
         } else if (std::string_view(argv[i])=="--dry-run") {
             duplicate_preview=preview;
             preview=true;
+        } else if (std::string_view(argv[i])=="--pse-not-tested") {
+            duplicate_pse=pse_not_tested;
+            pse_not_tested=true;
         } else if (std::string_view(argv[i])=="--verbose") {
             verbose=true;
         } else arguments.push_back(argv[i]);
@@ -914,6 +1090,7 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
     operation_signals(interrupt);
     request.should_cancel=cancellation;
     try {
+        if (duplicate_pse) throw std::runtime_error("Use --pse-not-tested only once.");
         if (duplicate_json) throw std::runtime_error("duplicate --json");
         if (duplicate_progress) throw std::runtime_error("duplicate --progress");
         if (duplicate_preview) throw std::runtime_error("Use --dry-run only once.");
@@ -939,13 +1116,18 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
                 throw std::runtime_error("Use --version or about with no arguments. Add --json for a machine-readable result.");
             if (json) {
                 const auto details=std::string("{\"version\":")+quote(MEDIA_PATCH_VERSION)+
-                                   ",\"notice\":"+quote(as_is_notice)+"}";
+                                   ",\"credit\":"+quote(author_credit)+",\"notice\":"+quote(as_is_notice)+"}";
                 json_result(HOTSPLICE_OK,details.c_str(),nullptr);
             } else {
-                std::cout<<"Hot/Splice "<<MEDIA_PATCH_VERSION<<"\n"<<as_is_notice<<'\n';
+                std::cout<<"Hot/Splice "<<MEDIA_PATCH_VERSION<<"\n"<<author_credit<<'\n'<<as_is_notice<<'\n';
                 if (cmd=="about") std::cout<<full_notice_line<<'\n'<<issue_line<<'\n';
             }
             return stdout_status(0,json);
+        } else if (cmd=="export-command" && argc==3 && !preview && !detailed && !verbose) {
+            const auto report=patch::export_command(argv[2],patch::Callbacks{request});
+            if (json) json_result(report.status,report.json.c_str(),nullptr);
+            else std::cout<<report.summary;
+            return stdout_status(report.status,json);
         } else if (cmd=="splice" || cmd=="audio") {
             if (cmd=="audio") parse_audio(argc-1,argv+1,request,audio_routes,editor);
             else parse_splice(argc-1,argv+1,request,editor);
@@ -963,39 +1145,48 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
             request.operation=HOTSPLICE_CHECK_DONOR;
             request.master=argv[2];
             request.patch=argv[3];
-        } else if (cmd=="plan" && argc>=7) {
-            request.operation=HOTSPLICE_PLAN;
-            request.master=argv[2];
-            request.patch=argv[3];
-            if (argc==7 && !std::string_view(argv[4]).starts_with("--")) {
-                request.first=index(argv[4]);
-                request.end=index(argv[5]);
-                request.patch_first=index(argv[6]);
-            } else {
-                for (int i=4;i<argc;i+=2) {
-                    const std::string_view option=argv[i];
-                    if (i+1>=argc) throw std::runtime_error("Enter a value for "+std::string(option)+".");
-                    if (option=="--track") picture_track(argv[i+1],editor);
-                    else if (!range_option(option,argv[i+1],editor.range))
-                        throw std::runtime_error(command_error(option));
-                }
-                check_range(editor.range);
+        } else if (cmd=="plan" || cmd=="plan-many" || cmd=="_plan-many-stdin") {
+            int first=2;
+            if (argc>first && std::string_view(argv[first])=="--all-levels") {
+                request.flags=HOTSPLICE_ALL_LEVELS;
+                ++first;
             }
-        } else if (cmd=="plan-many" || cmd=="_plan-many-stdin") {
-            const bool piped=cmd=="_plan-many-stdin";
-            if (argc!=(piped ? 3 : 4)) throw std::runtime_error("Use plan-many MASTER FIXES.json.");
-            request.operation=HOTSPLICE_PLAN_MANY;
-            request.master=argv[2];
-            if (piped) {
-                if (terminal(stdin)) throw std::runtime_error("The fix list must arrive through a pipe.");
-                approved_plan=read_plan_input();
-                request.flags=HOTSPLICE_PLAN_TEXT;
-                request.input=approved_plan.c_str();
-            } else request.input=argv[3];
+            if (cmd=="plan") {
+                if (argc<first+5) throw std::runtime_error("Use plan [--all-levels] MASTER DONOR FIRST END DONOR_FIRST.");
+                request.operation=HOTSPLICE_PLAN;
+                request.master=argv[first++];
+                request.patch=argv[first++];
+                if (argc==first+3 && !std::string_view(argv[first]).starts_with("--")) {
+                    request.first=index(argv[first]);
+                    request.end=index(argv[first+1]);
+                    request.patch_first=index(argv[first+2]);
+                } else {
+                    for (int i=first;i<argc;i+=2) {
+                        const std::string_view option=argv[i];
+                        if (i+1>=argc) throw std::runtime_error("Enter a value for "+std::string(option)+".");
+                        if (option=="--track") picture_track(argv[i+1],editor);
+                        else if (!range_option(option,argv[i+1],editor.range))
+                            throw std::runtime_error(command_error(option));
+                    }
+                    check_range(editor.range);
+                }
+            } else {
+                const bool piped=cmd=="_plan-many-stdin";
+                if (argc!=first+(piped ? 1 : 2)) throw std::runtime_error("Use plan-many [--all-levels] MASTER FIXES.json.");
+                request.operation=HOTSPLICE_PLAN_MANY;
+                request.master=argv[first++];
+                if (piped) {
+                    if (terminal(stdin)) throw std::runtime_error("The fix list must arrive through a pipe.");
+                    approved_plan=read_plan_input();
+                    request.flags|=HOTSPLICE_PLAN_TEXT;
+                    request.input=approved_plan.c_str();
+                } else request.input=argv[first];
+            }
         } else if (cmd=="splice-many") {
             const auto paths=command_options(argc,argv,3,options);
             request.operation=HOTSPLICE_SPLICE_MANY;
             request.flags=options.flags;
+            request.picture_check=options.picture_check;
             request.master=paths[0];
             request.input=paths[1];
             request.output=paths[2];
@@ -1005,18 +1196,27 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
             approved_plan=read_plan_input();
             request.operation=HOTSPLICE_APPLY;
             request.flags=options.flags|HOTSPLICE_PLAN_TEXT;
+            request.picture_check=options.picture_check;
             request.input=approved_plan.c_str();
             request.output=paths[0];
         } else if (cmd=="apply" || cmd=="verify") {
+            options.verify_only=cmd=="verify";
             const auto paths=command_options(argc,argv,2,options);
+            if (options.source_map && !options.plan_hash)
+                throw std::runtime_error("Use --source-map with --archive.");
             request.operation=cmd=="apply"?HOTSPLICE_APPLY:HOTSPLICE_VERIFY;
+            request.master=options.plan_hash;
+            request.patch=options.output_hash;
+            request.position=options.source_map;
             request.flags=options.flags;
+            request.picture_check=options.picture_check;
             request.input=paths[0];
             request.output=paths[1];
         } else if (cmd=="batch") {
             const auto paths=command_options(argc,argv,1,options);
             request.operation=HOTSPLICE_BATCH;
             request.flags=options.flags;
+            request.picture_check=options.picture_check;
             request.input=paths[0];
         } else {
             const auto known=std::find_if(std::begin(help_entries),std::end(help_entries),
@@ -1056,16 +1256,25 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
     // JSON receipts already carry the metadata and clock findings. Preserve
     // the existing progress and resolved-edit event stream for integrations.
     if (!json) editor.advisory=editor.echo;
+    std::string plan_findings;
+    if (json) editor.plan_findings=[&](std::string findings) { plan_findings=std::move(findings); };
     if (json || show_progress) {
         request.user=&display;
         request.progress=ProgressDisplay::update;
     }
     if (show_progress) request.flags|=HOTSPLICE_DETAILED_PROGRESS;
+    if (pse_not_tested) request.flags|=HOTSPLICE_PSE_NOT_TESTED;
     patch::quiet_cli_diagnostics();
     if (binding) editor.accepted_levels=binding->accepted_levels;
     int status=patch::execute_cli(&request,&result,binding,editor);
     display.clear();
-    if (binding && preview && !status) binding->levels_warning=levels_warning(result.json);
+    if (binding && preview && !status) {
+        binding->levels_warning=levels_warning(result.json);
+        const std::unique_ptr<json_object,decltype(&json_object_put)> receipt(json_tokener_parse(result.json),json_object_put);
+        binding->pictures_unchecked=picture_check_status(receipt.get())=="not_checked";
+        binding->pse_reset_available=receipt && json_object_get_boolean(
+            json_object_object_get(receipt.get(),"pse_reset_available"));
+    }
     // Only a person at a terminal gets this question. Scripts and agents get the refusal.
     if (status==HOTSPLICE_INPUT_REJECTED && !binding && interactive && terminal(stdin)) {
         if (const auto warning=levels_warning(result.json); !warning.empty()) {
@@ -1089,9 +1298,15 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
     }
     // Guided mode already shows the same notice before it asks for files.
     const bool direct_preview=preview && !binding && status==HOTSPLICE_OK;
+    bool repaired=!preview && !status && writes_or_verifies(request.operation) && request.operation!=HOTSPLICE_VERIFY;
+    if (!preview && status && request.operation==HOTSPLICE_BATCH && result.json) {
+        const std::unique_ptr<json_object,decltype(&json_object_put)> receipt(json_tokener_parse(result.json),json_object_put);
+        json_object* completed{};
+        repaired=receipt && json_object_object_get_ex(receipt.get(),"completed",&completed) && json_object_get_uint64(completed)>0;
+    }
     if (json) json_result(status,result.json,result.message,
                           request.operation==HOTSPLICE_PLAN || request.operation==HOTSPLICE_PLAN_MANY,
-                          direct_preview);
+                          direct_preview,repaired,plan_findings.c_str());
     else {
         if (direct_preview) std::cout<<as_is_notice<<"\n\n";
         if (preview && result.summary) std::cout<<result.summary<<'\n';
@@ -1101,7 +1316,8 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
         else if (result.summary && request.operation==HOTSPLICE_DESCRIBE) std::cout<<result.summary;
         else if (result.summary && (request.operation==HOTSPLICE_RESOLVE_TIMECODE || request.operation==HOTSPLICE_CHECK_DONOR))
             (status ? std::cerr : std::cout)<<result.summary<<'\n';
-        else if (result.summary && request.operation!=HOTSPLICE_INSPECT) std::cerr<<result.summary<<'\n';
+        else if (result.summary && request.operation!=HOTSPLICE_INSPECT &&
+                 request.operation!=HOTSPLICE_PLAN && request.operation!=HOTSPLICE_PLAN_MANY) std::cerr<<result.summary<<'\n';
         else if (status && !verbose && request.operation==HOTSPLICE_BATCH) batch_failure(result.json);
         else if (result.json && !(status && !levels_warning(result.json).empty())) {
 #ifdef _WIN32
@@ -1112,14 +1328,17 @@ static int run(int argc,const char* const* argv,patch::PreviewBinding* binding) 
 #endif
             std::cout<<result.json<<'\n';
         }
+        if (repaired) std::cerr<<repair_notice<<"\n";
         if (status && !(result.summary && (request.operation==HOTSPLICE_CHECK_DONOR ||
                                             (interactive && request.operation==HOTSPLICE_VERIFY))))
             std::cerr<<command_name<<": "<<printable(verbose && result.message ? std::string(result.message) :
                                                      plain_error(status,result.message,missing_input(request)))<<'\n';
         if (status && request.operation!=HOTSPLICE_BATCH && !levels_warning(result.json).empty())
             std::cerr<<"If you meant to change the levels, run the command again with --accept-levels.\n";
-        if (!status && result.message && (request.operation==HOTSPLICE_PLAN || request.operation==HOTSPLICE_PLAN_MANY))
-            std::cerr<<"Warning: "<<result.message<<'\n';
+        if (!status && (request.operation==HOTSPLICE_PLAN || request.operation==HOTSPLICE_PLAN_MANY)) {
+            if (result.summary) std::cerr<<result.summary<<'\n';
+            if (result.message) std::cerr<<"Warning: "<<result.message<<'\n';
+        }
     }
     hotsplice_result_dispose(&result);
     if (binding || json || status==HOTSPLICE_INVALID_ARGUMENT) return stdout_status(status,json);

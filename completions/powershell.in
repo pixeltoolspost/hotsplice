@@ -6,7 +6,7 @@ Register-ArgumentCompleter -Native -CommandName '@MEDIA_PATCH_CLI_NAME@','@MEDIA
                    '-i', '-patch', '-audio', '-at', '-at-sample', '-from-sample', '-samples', '-map-a',
                    '--in', '--mark-in', '--record-in', '--out', '--mark-out', '--record-out', '--duration', '--dur',
                    '--source-in', '--donor-in', '--track', '--at', '--map', '--expect-codec', '--expect-rate', '--expect-raster',
-                   '--fade', '--help', '--version', '--verbose', '--json', '--progress', '--dry-run', '--full-decode', '--accept-levels', '--slate-offset')
+                   '--fade', '--help', '--version', '--verbose', '--json', '--progress', '--dry-run', '--full-decode', '--picture-check', '--accept-levels', '--all-levels', '--archive', '--source-map', '--slate-offset')
     foreach ($argument in $arguments) {
         if ($argument.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase)) {
             [System.Management.Automation.CompletionResult]::new($argument, $argument, 'ParameterValue', $argument)

@@ -12,7 +12,7 @@ work.mkdir()
 def call(*args, status=0):
     process = subprocess.run([binary, *args], capture_output=True, timeout=60)
     assert process.returncode == status, (args, process.returncode, process.stdout, process.stderr)
-    return process.stdout
+    return process.stdout.replace(b"\r\n", b"\n")
 
 
 def result(*args, status=0):
@@ -23,13 +23,15 @@ def result(*args, status=0):
 
 notice = ("Hot/Splice is free and open source under the GNU GPL v3, provided as is, without warranty. "
           "Use at your own risk. Keep your original master and check every new file in your own editing and QC tools before delivery.")
+repair_notice = "Earlier QC results, such as photosensitivity or loudness tests, and any sidecar checksum no longer describe the new file."
 full_notice = b"Full notice, codecs, patents and trademarks: https://github.com/pixeltoolspost/hotsplice/blob/main/NOTICE\n"
 advice = b"check the new file in your own editing and QC tools before delivery."
 issues = b"Bugs and ideas: https://github.com/pixeltoolspost/hotsplice/issues/new/choose"
 assert call("about") == call("--version") + full_notice + issues + b"\n"
 assert call("--help").rstrip().endswith(issues)
 assert notice.encode() in call("--version")
-assert result("--version")["result"] == {"version": "0.10.2", "notice": notice}
+credit = "Developed by Jason Bowdach. Published by PixelTools."
+assert result("--version")["result"] == {"version": "0.11.0", "notice": notice, "credit": credit}
 assert result("about", status=0)["result"]["notice"] == notice
 assert call() == call("--help")
 assert len(call().decode().split("Examples\n")[1].split("\n\n")[0].splitlines()) == 3
@@ -65,8 +67,10 @@ for args in (
     ("batch", "--dry-run", batch),
 ):
     assert call(*args).count(notice.encode()) == 1, args
-    assert result(*args)["notice"] == notice, args
+    envelope = result(*args)
+    assert envelope["notice"] == notice and "repair_notice" not in envelope, args
 assert not destination.exists()
+
 preview = result("splice", "-i", master, "-patch", donor, "--dry-run", destination)["result"]
 assert preview["dry_run"] and (preview["first_frame"], preview["end_frame_exclusive"]) == (0, 7)
 saved = result("apply", plan, destination, "--dry-run", "--full-decode")["result"]
@@ -102,6 +106,30 @@ mistyped = result("audio", "-i", audio_master, "-audio", wave, "-at-sampel", "0"
 assert "Did you mean -at-sample?" in mistyped["message"]
 assert set(work.iterdir()) == files, list(work.iterdir())
 print("PASS help, suggestions, defaults and picture, audio, saved-plan and batch previews without writes")
+
+def repair_output(*args, status=0):
+    completed = subprocess.run([binary, *args], capture_output=True, timeout=60)
+    assert completed.returncode == status, completed
+    return completed.stderr
+
+plain_output = work / "repair-plain.mov"
+assert repair_output("apply", plan, plain_output).count(repair_notice.encode()) == 1
+assert repair_notice.encode() not in repair_output("verify", plan, plain_output)
+assert repair_notice.encode() not in repair_output("apply", plan, plain_output, status=1)
+many_output = work / "repair-many.mov"
+assert result("splice-many", master, fixes, many_output)["repair_notice"] == repair_notice
+assert many_output.is_file()
+batch_output = work / "repair-batch.mov"
+batch_entry = {"master": str(master), "patch": str(donor), "at": "0", "output": str(batch_output)}
+batch.write_text(json.dumps([batch_entry]))
+assert result("batch", batch)["repair_notice"] == repair_notice
+batch_output.unlink()
+batch.write_text(json.dumps([batch_entry, dict(batch_entry, output=str(plain_output))]))
+partial = subprocess.run([binary, "--json", "batch", batch], capture_output=True, timeout=60)
+assert partial.returncode and batch_output.is_file(), partial
+receipt = json.loads(partial.stdout)
+assert receipt["result"]["completed"] == 1 and receipt["repair_notice"] == repair_notice, receipt
+print("PASS one QC notice per repair and batch, including a batch with published output before failure")
 
 # A saved picture plan already checks the exact input binding before apply.
 plan_donor = work / "plan-donor.mov"
@@ -232,6 +260,7 @@ if sys.platform != "win32":
             assert output.exists() == (answer == "yes" and (revised is None or reconfirm))
             assert b"verification=" not in transcript, transcript
             assert (advice in transcript) == output.exists(), transcript
+            assert transcript.count(repair_notice.encode()) == int(output.exists()), transcript
             return transcript
         finally:
             os.close(terminal)

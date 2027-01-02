@@ -59,7 +59,7 @@ If the settings look the same and it's still refused, export the fix from the ap
 | `The patch runs beyond the master's displayed audio.` | The fix would run past the end. Check the start, or export a shorter fix. |
 | `Fades require integer PCM.` | Leave out `--fade`, or use integer PCM for both files. |
 | `--fade doesn't work with this command.` | Fades are for sound only. Picture and sound fixes are separate runs. |
-| `A DNx MOV is unqualified as a PCM donor. Export the patch as PCM audio.` | Export the sound as a WAV. |
+| `A DNx MOV is unqualified as a PCM donor. Export the patch as PCM audio.` | Export the sound as a WAV. The same goes for a CineForm MOV. |
 
 ## Files it can't open or read
 
@@ -67,11 +67,24 @@ If the settings look the same and it's still refused, export the fix from the ap
 | --- | --- |
 | `Couldn't open the donor. Check the file path and permissions.` | The name or folder is wrong. Run `ls` on Mac or Linux, or `dir` on Windows, to see what's in the folder you're in. |
 | `Hot/Splice could not open master.mov. Check that it exists and that you can read it, then select it again.` | The same problem, with the file named. |
+| `master.mov is in use by another program.` | On Windows, another program has the file open and won't let Hot/Splice read it. It may still be exporting. Close the file there, or wait until the export has finished. |
 | `master.mov was moved or replaced while Hot/Splice was using it.` | The file, or a folder it's in, was moved, renamed or replaced during the repair. No new movie was saved. Put it back, or make a new plan from the new files. |
 | `The output folder was moved or replaced while Hot/Splice was working` | No new movie was saved. Leave the output folder where it is until the repair has finished. |
-| `Reason: unsupported QuickTime brand.` | Usually an MP4. Hot/Splice doesn't work with [MP4 or MKV files](LIMITS.md#what-it-wont-do). |
-| `expected supported ProRes video description` | The MOV holds a kind of video Hot/Splice doesn't work with, such as H.264 or HEVC. See [formats](FORMATS.md). |
+| `This is a link, not the file itself.` | On Windows, choose the file that the link points to. |
+| `Reason: unsupported QuickTime brand.` | The file isn't a kind of MOV or MP4 that Hot/Splice reads. MP4 works for [H.264 and H.265](FORMATS.md#h264-and-h265) only. |
+| `expected supported ProRes video description` | The MOV holds a kind of video Hot/Splice doesn't work with, such as AV1. See [formats](FORMATS.md). |
+| `This master can only be cut at certain keyframes` | Export a fix that covers the range in the message. |
+| `The fix can only be cut at certain keyframes` | Export the fix again so it starts on the first frame you're replacing and ends on the last. |
+| `The H.264 encoder settings in the file header differ.` (or H.265) | Export the fix with the preset and application version that made the master. |
+| `A picture in the fix appears to be missing slices.` | Part of a picture in the selected fix may be missing. Export the fix again and check it before using it. |
+| `Earlier display settings can carry into the cut.` | Match the start frame number and earlier settings in both files. For the [supported display messages](FORMATS.md#h265-cut-points), a shorter fix can work when the keyframes at both cuts explicitly set those values. |
+| `Hot/Splice has no H.264 decoder` (or H.265) | Use [`--picture-check`](VERIFICATION.md#check-the-pictures-with-another-decoder) in place of `--full-decode`. |
+| `The picture check can't run, so nothing was started.` | Read the reason after it. Install FFmpeg 6 or later, give the full path to it, or use `--picture-check apple` for MOV and MP4 on a Mac. D-10/IMX and UHD AVC picture repairs require FFmpeg. |
+| `The picture check failed.` | No new movie was saved. The rest of the message names the picture or the decoder's error. Play that part of the master and the fix. If one of them is damaged, export it again. |
+| `cinema package (DCP)` or `made for an IMF package` | Hot/Splice can't repair the package. Its file list includes checksums, so a changed picture file alone would not match. Keep the package together. |
+| `High-throughput JPEG 2000 (HTJ2K) can't be repaired.` | This format is unsupported, whether it is in a package or a standalone file. |
 | `This DNxHD type stores a narrower picture. Hot/Splice doesn't support it in a MOV.` | See the [DNxHD types that are refused](FORMATS.md#files-from-editing-apps). |
+| A Resolve 720p 100 sample entry, pixel aspect, track size or aperture refusal | The MOV's size labels differ from the tested Resolve export. Match the master and export both files with the same Resolve settings. See the [720p 100 requirements](FORMATS.md#files-from-editing-apps). |
 | `The track uses an external or unsupported media reference. Export a self-contained MOV.` | The movie points to media in other files. Export it again as a self-contained movie. |
 | `This MXF is damaged, unfinished or inconsistent.` | Export the file again. See [MXF](MXF.md#what-is-refused). |
 | `Choose a separate movie for the replacement.` | You gave the master twice. |

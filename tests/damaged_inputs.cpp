@@ -2,7 +2,7 @@
 // Damage valid movies, plans and batch lists, then run every library operation on them.
 //
 //   damaged_inputs FIXTURES WORK [--seed N] [--random N] [--only CASE] [--match TEXT]
-//                  [--part I/N] [--skip-systematic] [--dnx-only]
+//                  [--part I/N] [--skip-systematic] [--dnx-only] [--coded-only]
 //
 // Case numbers are stable for a seed and fixture set, so --only repeats one case. A crash or a
 // hang leaves that case's inputs in WORK. Other failures copy them to WORK/failure-CASE.
@@ -163,6 +163,10 @@ std::vector<ReferenceTrack> reference_tracks(const Bytes& b) {
     return result;
 }
 
+// Where the undamaged fix goes. Dependent pictures need whole groups, and their order and keyframe tables change too.
+struct Placement { const char* position="2"; uint64_t first=2,end=4; } placement;
+bool dependent_pictures=false;
+
 // Everything in the index except the sizes and positions a splice has to change.
 Bytes index_without_positions(const Bytes& b) {
     const auto all=boxes(b);
@@ -172,7 +176,7 @@ Bytes index_without_positions(const Bytes& b) {
         const auto is_offsets=box.type=="stco" || box.type=="co64";
         const std::string name=is_offsets ? "offs" : box.type;
         result.insert(result.end(),name.begin(),name.end());
-        if (is_offsets || box.type=="stsz") continue;
+        if (is_offsets || box.type=="stsz" || (dependent_pictures && (box.type=="ctts" || box.type=="stss" || box.type=="sdtp"))) continue;
         const auto inside=child_offset(box.type);
         const auto end=inside==SIZE_MAX ? box.end() : std::min(box.end(),box.body()+inside);
         result.insert(result.end(),b.begin()+long(box.body()),b.begin()+long(end));
@@ -268,7 +272,7 @@ uint64_t peak_memory() {
 #endif
 }
 
-struct Options { uint64_t seed=1,random=20000,only=UINT64_MAX,part=0,parts=1; std::string match{}; bool systematic=true,dnx_only=false; } options;
+struct Options { uint64_t seed=1,random=20000,only=UINT64_MAX,part=0,parts=1; std::string match{}; bool systematic=true,dnx_only=false,coded_only=false; } options;
 
 // Run one case and record how it ended. Return without running when --only names another case.
 void run(const std::string& kind,const std::string& name,const std::function<int()>& work) {
@@ -312,8 +316,8 @@ void run(const std::string& kind,const std::string& name,const std::function<int
 int damaged_master(const Bytes& bytes,const Bytes& donor) {
     save(master_file,bytes);
     execute(HOTSPLICE_DESCRIBE,[](auto& request) { request.input=master_file.c_str(); });
-    const auto result=splice(master_file,clean_donor,"2",HOTSPLICE_FULL_DECODE);
-    if (result.status==HOTSPLICE_OK) check_published(bytes,donor,load(output_file),2);
+    const auto result=splice(master_file,clean_donor,placement.position,dependent_pictures ? 0 : HOTSPLICE_FULL_DECODE);
+    if (result.status==HOTSPLICE_OK) check_published(bytes,donor,load(output_file),placement.first);
     if (load(master_file)!=bytes) throw std::runtime_error("the master changed");
     return result.status;
 }
@@ -324,8 +328,8 @@ int damaged_donor(const Bytes& master,const Bytes& bytes) {
         request.master=clean_master.c_str();
         request.patch=donor_file.c_str();
     });
-    const auto result=splice(clean_master,donor_file,"2");
-    if (result.status==HOTSPLICE_OK) check_published(master,bytes,load(output_file),2);
+    const auto result=splice(clean_master,donor_file,placement.position);
+    if (result.status==HOTSPLICE_OK) check_published(master,bytes,load(output_file),placement.first);
     if (load(donor_file)!=bytes) throw std::runtime_error("the donor changed");
     return result.status;
 }
@@ -346,7 +350,7 @@ int damaged_output(const Bytes& good,const Bytes& bytes) {
     const auto result=execute(HOTSPLICE_VERIFY,[](auto& request) {
         request.input=clean_plan.c_str();
         request.output=output_file.c_str();
-        request.flags=HOTSPLICE_FULL_DECODE;
+        request.flags=dependent_pictures ? 0 : HOTSPLICE_FULL_DECODE;
     });
     if (result.status==HOTSPLICE_OK && !same_except_media_header(good,bytes)) throw std::runtime_error("verify accepted a damaged movie");
     return result.status;
@@ -501,7 +505,8 @@ void shaped(const std::string& kind,const Bytes& good,const Target& target) {
         return target(b);
     });
 
-    for (uint32_t copies:{100u,900u,3000u,20000u})
+    // The H.26x fixtures have no caption track to copy.
+    for (uint32_t copies:dependent_pictures ? std::vector<uint32_t>{} : std::vector<uint32_t>{100u,900u,3000u,20000u})
         run(kind,std::to_string(copies)+" extra empty tracks",[&] {
             // Copy the caption track, then give every copy its own ID and empty samples
             // that sit on one unused byte at the end of the media.
@@ -635,8 +640,8 @@ void run_set(const fs::path& fixtures,const std::string& set) {
     const auto planned=execute(HOTSPLICE_PLAN,[](auto& request) {
         request.master=clean_master.c_str();
         request.patch=clean_donor.c_str();
-        request.first=2;
-        request.end=4;
+        request.first=placement.first;
+        request.end=placement.end;
     });
     if (planned.status) throw std::runtime_error("cannot plan with the undamaged fixtures: "+planned.message);
     const auto plan=bytes_of(planned.json);
@@ -649,7 +654,7 @@ void run_set(const fs::path& fixtures,const std::string& set) {
     if (applied.status) throw std::runtime_error("cannot patch the undamaged fixtures: "+applied.message);
     const auto output=load(clean_output);
     // The list ends with the output name. Random text edits stop before it.
-    const auto head=bytes_of("[{\"master\":\"clean-master.mov\",\"patch\":\"clean-donor.mov\",\"at\":\"2\",");
+    const auto head=bytes_of("[{\"master\":\"clean-master.mov\",\"patch\":\"clean-donor.mov\",\"at\":\""+std::string(placement.position)+"\",");
     auto batch=head;
     const auto tail=bytes_of("\"output\":\"output.mov\"}]");
     batch.insert(batch.end(),tail.begin(),tail.end());
@@ -711,15 +716,15 @@ void run_set(const fs::path& fixtures,const std::string& set) {
         run("master","named pipe",[&] {
             fs::remove(master_file);
             if (mkfifo(master_file.c_str(),0600)) throw std::runtime_error("mkfifo failed");
-            const auto status=splice(master_file,clean_donor,"2").status;
+            const auto status=splice(master_file,clean_donor,placement.position).status;
             fs::remove(master_file);
             return status;
         });
-        run("master","directory",[&] { return splice(".",clean_donor,"2").status; });
+        run("master","directory",[&] { return splice(".",clean_donor,placement.position).status; });
         run("master","symbolic link to itself",[&] {
             fs::remove(master_file);
             fs::create_symlink(master_file,master_file);
-            const auto status=splice(master_file,clean_donor,"2").status;
+            const auto status=splice(master_file,clean_donor,placement.position).status;
             fs::remove(master_file);
             return status;
         });
@@ -827,6 +832,7 @@ int main(int argc,char** argv) {
             }
             else if (arg=="--skip-systematic") options.systematic=false;
             else if (arg=="--dnx-only") options.dnx_only=true;
+            else if (arg=="--coded-only") options.coded_only=true;
             else throw std::runtime_error("unknown option "+arg);
         }
         fs::create_directories(argv[2]);
@@ -834,14 +840,17 @@ int main(int argc,char** argv) {
         if (!fs::is_empty(".")) throw std::runtime_error("the work directory must be empty");
         std::signal(SIGALRM,[](int) { die("no result within the time limit"); });
         patch::quiet_cli_diagnostics();
-        if (!options.dnx_only) {
+        if (!options.dnx_only && !options.coded_only) {
             for (const char* set:{"hq","alpha","surround","lpcm","interlaced"}) run_set(fixtures,set);
             run_wave_donors(fixtures);
         }
         // Append new fixture sets to keep the existing case numbers stable.
-        for (const char* set:{"dnxhd","dnxhr","dnxhr-uhd","dnxhd-fields","dnxhr-rgb","dnxhr-sd","dnxhr-8k",
+        if (!options.coded_only) for (const char* set:{"dnxhd","dnxhr","dnxhr-uhd","dnxhd-fields","dnxhr-rgb","dnxhr-sd","dnxhr-8k",
                              "dnxhr-12bit","dnxhr-resolve","dnxhr-adaptive","dnxhr-wide",
                              "cfyuv","cfrgb","cfrgba"}) run_set(fixtures,set);
+        dependent_pictures=true;
+        placement={"4",4,8};
+        for (const char* set:{"h264-mov","h264-mp4","h265-mov","h265-mp4"}) run_set(fixtures,set);
         for (const auto& [name,count]:outcomes)
             std::printf("%-18s %llu\n",name.c_str(),static_cast<unsigned long long>(count));
         std::printf("%llu cases, %llu failures, peak memory %llu MiB\n",static_cast<unsigned long long>(cases_run),

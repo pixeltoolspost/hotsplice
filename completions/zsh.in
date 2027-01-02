@@ -7,6 +7,10 @@ _arguments \
   '--json[Return JSON results and phase events]' \
   '--progress[Include percentage and time estimates]' \
   '--full-decode[Decode every picture during verification]' \
+  '--picture-check[Compare H.264 or H.265 pictures with this decoder]:decoder:(apple ffmpeg)' \
+  '--all-levels[Check levels on every inserted picture]' \
+  '--archive[Verify restored copies using saved checksums]:plan SHA-256::output SHA-256:' \
+  '--source-map[JSON map of restored source paths]:map:_files' \
   '--accept-levels[Keep a picture fix whose levels look wrong]' \
   '--slate-offset[Adjust a timecode by signed frames]:frames:' \
   '-i[Master movie]:movie:_files' \

@@ -1,11 +1,41 @@
 # Changelog
 
-## v0.10.2 — Apple ProRes and safer saves (2026-12-31)
+## v0.11.0 | More ways to repair a master (2026-12-31)
+
+- Added H.264 and H.265 picture repairs at matching cut points in MOV and MP4.
+- Added picture repairs for supported XDCAM, AVC-Intra and JPEG 2000 MXF, and multiple fixes per master.
+- Added restored-copy verification with a saved plan and checksums.
+
+### Broadcast MXF
+
+- Added D-10/IMX picture and PCM repairs and UHD AVC-Intra and selected XAVC-I picture repairs.
+- Added PCM repair in supported long-GOP AVC MXF with the original picture bytes.
+- Preserved AS-11 metadata and added a choice to mark the existing UK DPP PSE result **Not tested**.
+
+D-10/IMX and UHD AVC picture repairs require FFmpeg to check every output frame. Tests used generated files for the D-10 format and audio matrix, long-GOP AVC sound repairs, and AVC-Intra 300 and 480. Selected AS-11 and IMX samples and one UHD XAVC-I camera mode also went through repair and verification. Hot/Splice never runs a PSE test. Run one on the repaired programme and use your own delivery QC.
+
+### Picture and sound
+
+- Improved levels checks to examine every inserted picture in fixes of up to 100 frames where Hot/Splice can decode them, with an option for longer fixes.
+- Fixed PQ and HLG labels in DNxHR MXF and added a warning when a ProRes MOV's color tags disagree with its picture headers.
+- Fixed PCM repair timecodes at fractional rates and added PCM repair for CineForm MOV.
+
+Thanks to Tashi Trieu for reporting these.
+
+CineForm PCM repairs were tested with generated files. Tests for Dolby E carrier refusals used generated preambles, including split mono tracks. This release also accepts matching DNxHD 720p 100 MOV at 24 fps and more Apple MOV exports with a rounded final frame duration. Some partial H.265 joins in Apple exports were not exercised. Keep the original, play both joins and regenerate any sidecar checksum before delivery.
+
+### Setup
+
+**Heads up:** Download and run the 0.11.0 installer to upgrade. If you have 0.10.2, [save the entire old copy first](docs/INSTALL.md#upgrade-to-0110). Older installers and uninstallers can remove files you need to keep.
+
+- Improved setup to preserve recovery copies and stop when installed files have changed.
+
+## v0.10.2 | Apple ProRes and safer saves (2026-12-31)
 
 - Fixed some ProRes MOV files made with Apple's tools, such as avconvert, being refused with a track header error.
 - Fixed repairs continuing when an input or output folder was moved or replaced during the repair, including MXF picture files with separate sound files.
 
-## v0.10.1 — CineForm and MXF timecode (2026-12-30)
+## v0.10.1 | CineForm and MXF timecode (2026-12-30)
 
 ### CineForm MOV
 
@@ -43,7 +73,7 @@
 - Fixed links to the install and repair guides in the downloads.
 - MXF and CineForm MOV support no longer carries a beta label in the app or the guides. Machine-readable fields that say `"picture_repair_support":"beta"` are unchanged, so scripts that read them keep working. The limits in [MXF masters](docs/MXF.md) and [Formats](docs/FORMATS.md#cineform-mov) still apply.
 
-## v0.10.0 — Several fixes, one master (2026-12-29)
+## v0.10.0 | Several fixes, one master (2026-12-29)
 
 **Heads up:** Hot/Splice is provided as is, without warranty. Keep your original master and check every new file in your own editing and QC tools before delivery. Hot/Splice includes no license to codec patents. [Read the notice](https://github.com/pixeltoolspost/hotsplice/blob/main/NOTICE).
 
@@ -99,7 +129,7 @@
 - CineForm exports from Premiere, Resolve and GoPro are untested and may be refused.
 - Added progress and Ctrl+C while CineForm files are checked. Every stored frame is scanned, so long files take a while.
 
-## v0.9.0 beta — Fix it without the full render (2026-12-28)
+## v0.9.0 beta | Fix it without the full render (2026-12-28)
 
 **Heads up:** This is a beta, with builds for Mac, Windows and Linux. Keep your original master and check every new file before you deliver it.
 

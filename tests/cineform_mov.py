@@ -11,6 +11,7 @@ import time
 
 from dnx_mov import boxes, call, child, cli, display_hashes, entry, file_hash
 from dnx_mov import lead_trim, native_hashes, probe, video_chain, write_mutation
+from multi_fix import mixed_case
 
 
 def encode(path, frames, *, donor=False, keep_tracks=False, pixel="yuv422p10le",
@@ -266,18 +267,137 @@ def matrix(binary, work, agent):
             agent_roundtrip(binary, folder, master, donor, pattern)
 
 
+def words(count, channels, seed):
+    """Distinct 24-bit words."""
+    return b"".join(((index*7919 + channel*1301 + seed) % 8000001 - 4000000).to_bytes(3, "little", signed=True)
+                    for index in range(count) for channel in range(channels))
+
+
+def with_sound(path, frames, donor=False, channels=(2,), rate="24", clock="01:00:00:00", **options):
+    """A CineForm MOV with timecode and one PCM track for each entry in channels."""
+    picture = path.with_suffix(".picture.mov")
+    encode(picture, frames, donor=donor, rate=rate, **options)
+    count = int(frames * 48000 / Fraction(rate)) + 64
+    inputs, maps, raws = [], [], []
+    for index, width in enumerate(channels):
+        raw = path.with_suffix(f".{index}.raw")
+        raw.write_bytes(words(count, width, 11 + 100*index + 4242*donor))
+        inputs += ["-f", "s24le", "-ar", 48000, "-ac", width, "-i", raw]
+        maps += ["-map", f"{index+1}:a"]
+        raws.append(raw)
+    call("ffmpeg", "-n", "-nostdin", "-v", "error", "-i", picture, *inputs, "-map", "0:v", *maps, "-c", "copy",
+         "-c:a", "pcm_s24le", "-movie_timescale", rate.split("/")[0], "-use_editlist", 0, "-timecode", clock, path)
+    for spare in (picture, *raws):
+        spare.unlink()
+
+
+def replaced(master, patch, track, channel, width, first, length, donor_first):
+    """The whole expected movie, built without Hot/Splice: the master with one channel of one PCM track changed."""
+    expected, sample = bytearray(master.read_bytes()), 0
+    for packet in probe(master, f"a:{track}", stored=True)["packets"]:
+        at, size = int(packet["pos"]), int(packet["size"])
+        for index in range(size // (3*width)):
+            if first <= sample+index < first+length:
+                source, target = (donor_first+sample+index-first)*3, at+(index*width+channel)*3
+                expected[target:target+3] = patch[source:source+3]
+        sample += size // (3*width)
+    assert sample > first+length and expected != master.read_bytes()
+    return bytes(expected)
+
+
+SOUND_CASES = (
+    ("yuv", {}), ("rgb", {"pixel": "gbrp12le", "colour": False}), ("rgba", {"pixel": "gbrap12le", "colour": False}),
+    ("yuv-untagged", {"colour": False}), ("yuv-df", {"rate": "30000/1001", "clock": "01:00:00;00"}),
+    ("rgba-2398", {"pixel": "gbrap12le", "colour": False, "rate": "24000/1001"}), ("rgb-50", {"pixel": "gbrp12le", "colour": False, "rate": "50"}),
+    ("yuv-uhd", {"raster": "3840x2160"}), ("rgba-uhd", {"pixel": "gbrap12le", "colour": False, "raster": "3840x2160"}),
+    ("yuv-sd", {"raster": "720x576", "rate": "25", "colour": "pal"}),
+)
+
+
+def sound_fixes(binary, work, part=(0, 1)):
+    """PCM fixes on CineForm masters: one at a time, then two in a list with two picture fixes."""
+    work.mkdir()
+    fix, sound = work / "fix.wav", words(9000, 1, 4242)
+    raw = work / "fix.raw"
+    raw.write_bytes(sound)
+    call("ffmpeg", "-n", "-nostdin", "-v", "error", "-f", "s24le", "-ar", 48000, "-ac", 1, "-i", raw, "-c:a", "pcm_s24le", fix)
+    for name, options in SOUND_CASES[part[0]::part[1]]:
+        master = work / f"{name}-master.mov"
+        with_sound(master, 8, channels=(2, 1), **options)
+        before, native = (file_hash(master), file_hash(fix)), native_hashes(master)
+        # A channel of a stereo track, then the track beside it. Both decode modes give the same file.
+        for part, track, channel, width, first, length, donor_first in (("left", 0, 0, 2, 1501, 2300, 77), ("stem", 1, 0, 1, 0, 1700, 3)):
+            expected = replaced(master, sound, track, channel, width, first, length, donor_first)
+            arguments = ("-i", master, "-audio", fix, "-map-a", f"{track+1}.{channel+1}=1.1", "-at-sample", first,
+                         "-from-sample", donor_first, "-samples", length)
+            preview = work / "preview.mov"
+            assert b"Check the new file" in cli(binary, *arguments, "--dry-run", preview) and not preview.exists()
+            for flags in ((), ("--full-decode",)):
+                output = work / f"{name}-{part}{'-full' if flags else ''}.mov"
+                receipt = json.loads(cli(binary, "--json", *arguments, *flags, output))["result"]
+                assert receipt["mov_metadata_verified"] and receipt["picture_repair_support"] == "beta", receipt
+                assert receipt["decoded_frames"] == (8 if flags else 0), receipt
+                assert output.read_bytes() == expected, (name, part)
+                assert native_hashes(output) == native, (name, part)
+                output.unlink()
+        assert (file_hash(master), file_hash(fix)) == before
+
+        # A fade at a frame: only the chosen samples of the chosen channel may move.
+        output = work / f"{name}-fade.mov"
+        place = options.get("clock", "01:00:00:00")[:-2] + "03"
+        cli(binary, "-i", master, "-audio", fix, "-map-a", "1.2=1.1", "-at", place, "-from-sample", 5, "-samples", 900, "--fade", 240, output)
+        start = round(3 * 48000 / Fraction(options.get("rate", "24")))
+        expected, made = replaced(master, sound, 0, 1, 2, start, 900, 5), output.read_bytes()
+        old, sample = master.read_bytes(), 0
+        assert len(made) == len(old) and native_hashes(output) == native
+        value = lambda data, at: int.from_bytes(data[at:at+3], "little", signed=True)
+        checked = bytearray(made)
+        for packet in probe(master, "a:0", stored=True)["packets"]:
+            for index in range(int(packet["size"]) // 6):
+                at = int(packet["pos"]) + index*6 + 3
+                if start <= sample+index < start+240 or start+660 <= sample+index < start+900:
+                    low, high = sorted((value(old, at), value(expected, at)))
+                    assert low <= value(made, at) <= high, (name, sample+index)
+                    checked[at:at+3] = expected[at:at+3]
+            sample += int(packet["size"]) // 6
+        assert checked == expected and made != expected, (name, "fade")
+
+        # A picture without its end marker stops a sound fix, and nothing is left behind.
+        packet, refused = probe(master, stored=True)["packets"][2], work / f"{name}-refused.mov"
+        damaged = write_mutation(work, master, f"{name}-damaged", patch(int(packet["pos"]) + int(packet["size"]) - 2, ">H", 1))
+        cli(binary, "-i", damaged, *arguments[2:], refused, refuses="Invalid CineForm trailer.")
+        assert not refused.exists() and not list(work.glob(".media-patch-*"))
+        for spare in (output, damaged):
+            spare.unlink()
+
+        donors = [work / f"{name}-{part}.mov" for part in ("a", "b")]
+        for donor in donors:
+            with_sound(donor, 8, True, **options)
+        one = work / f"{name}-stereo.mov"
+        with_sound(one, 8, **options)
+        mixed_case(binary, work, f"mixed-{name}", one, donors, fix)
+        for spare in (master, one, *donors):
+            spare.unlink()
+        print("PASS byte-exact PCM fixes, a fade, and a picture and sound list on a CineForm master", name, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--guard-only", action="store_true")
     parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--sound", action="store_true", help="Run only the PCM fixes")
+    parser.add_argument("--part", default="0/1", help="For --sound: which share of the cases, such as 0/4")
     parser.add_argument("--agent", action="store_true", help="Exercise POSIX terminal approval")
     args = parser.parse_args()
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if args.matrix:
         matrix(args.binary, work, args.agent)
+        return
+    if args.sound:
+        sound_fixes(args.binary, work / "sound", tuple(map(int, args.part.split("/"))))
         return
     master, fix = work / "master.mov", work / "fix.mov"
     if args.guard_only:
@@ -325,6 +445,7 @@ def main():
 
     trailer_control(args.binary, work, master)
     negatives(args.binary, work, master, fix, plan, output, trimmed)
+    sound_fixes(args.binary, work / "sound", (0, 4))  # --sound runs every case
     if args.agent:
         agent_roundtrip(args.binary, work, master, fix)
     assert original == (file_hash(master), file_hash(fix))

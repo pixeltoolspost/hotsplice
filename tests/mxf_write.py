@@ -216,7 +216,8 @@ def negatives():
     unit = pictures(other)[-1]
     siting = property_offset(other, entry(other, "01012800"), 0x3303)
     for name, data, why in (("late-depth", change(other, unit.value + 0x21, b"\x58"), "bit depth"),
-                            ("descriptor-siting", change(other, siting, bytes([6 - other[siting]])), "descriptors differ")):
+                            ("descriptor-siting", change(other, siting, bytes([6 - other[siting]])),
+                             "descriptor property 060e2b34010101000401050106000000 differs")):
         refused(why, "splice", "-i", master, "-patch", write("bad.mxf", data), "-at", 1, output, output=output)
         print("PASS refused fix", name, flush=True)
     for name, data in (("truncated", good[:-1]), ("no-rip", good[:entry(good, "01110100").start]),
@@ -289,7 +290,7 @@ def forged():
             assert picture_only.returncode == 1 and b"picture bytes differ" in picture_only.stdout, (name, picture_only.stdout)
         print("PASS caught", name, "-", bytes_only.stdout.decode().strip(), flush=True)
     for layer in ("bytes", "decode"):
-        assert ok(CHECKS, layer, master, fix, output, 2, 4, 1) == b"accepted\n"
+        assert ok(CHECKS, layer, master, fix, output, 2, 4, 1).splitlines() == [b"accepted"]
 
     rip = entry(good, "01110100")
     parts = [i for i in klvs(good) if i.key[8:13] == bytes.fromhex("0d01020101") and i.key[13] in (2, 3, 4)]
@@ -488,6 +489,25 @@ def agent():
             assert finish("apply", plan_id) == "succeeded" and finish("verify", plan_id) == "succeeded"
             assert coded_pictures(output) == [before[0], patch[0], before[2]]
         print("PASS agent plan, terminal approval, apply, verify and stale refusal", name, flush=True)
+        # The same fix file is changed by now, so a list takes its pictures from a fresh copy and one more file.
+        donor, output = media / f"{name}-list-fix.mxf", media / f"{name}-list.mxf"
+        encode(donor.name, 3, fix=True, **(prores if name == "prores" else {})).rename(donor)
+        patch = coded_pictures(donor)
+        (media / "fixes.json").write_text(json.dumps([
+            {"kind": "picture", "donor": donor.name, "first": 0, "end": 1, "donor_first": 2},
+            {"kind": "picture", "donor": donor.name, "first": 2, "end": 3, "donor_first": 0}]))
+        refusal = run(*command, "--json", "plan-many", "--wait", master.name, "fixes.json", "list.mov")
+        assert refusal.returncode and b"ending in .mxf" in refusal.stdout + refusal.stderr
+        pending = json.loads(ok(*command, "--json", "plan-many", "--wait", master.name, "fixes.json", output.name))
+        plan, plan_id = pending["native"]["result"], pending["plan_id"]
+        assert plan["version"] == 4 and plan["container"] == "MXF" and len(plan["edits"]) == 2
+        confirm([str(part) for part in (*command, "approve", plan_id)],
+                rb"Format +'" + terms + rb"[\r\n]+Identity +Preserve the master movie identity[\r\n]+Support +Check the result"
+                rb"[\s\S]*?Master frames 0 to 0, donor frames 2 to 2[\s\S]*?Master frames 2 to 2, donor frames 0 to 0"
+                rb"[\s\S]*?Type (APPROVE [A-Z0-9]+) to approve")
+        assert finish("apply", plan_id) == "succeeded" and finish("verify", plan_id) == "succeeded"
+        assert coded_pictures(output) == [patch[2], before[1], patch[0]]
+        print("PASS agent fix list", name, flush=True)
 
 
 def long():
@@ -530,7 +550,7 @@ def long():
         log = WORK / f"cancel-{phase}.jsonl"
         with log.open("wb") as err, subprocess.Popen([str(a) for a in (CLI, "--json", "--progress", "splice", "-i", master, "-patch", fix,
                                                       "-at", place, output)], stdout=subprocess.DEVNULL, stderr=err) as child:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + 600  # a busy disk needs minutes for 4 GiB
             while f'"phase":{phase},' not in log.read_text() or f'"phase":{phase},"job_index":0,"job_count":1,"percent"' not in log.read_text():
                 assert child.poll() is None and time.monotonic() < deadline, log.read_text()[-400:]
                 time.sleep(.01)

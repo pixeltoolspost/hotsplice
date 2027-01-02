@@ -23,6 +23,9 @@ struct PreviewBinding {
     bool matched=false;
     std::string levels_warning; // shown in the preview
     std::string accepted_levels; // the same text after a person accepted it
+    bool pse_reset_available=false;
+    bool picture_check_required=false; // the guided preview must be repeated with FFmpeg
+    bool pictures_unchecked=false; // the preview found pictures that Hot/Splice can't decode, with no picture check
 };
 
 struct EditorRange {
@@ -38,6 +41,7 @@ struct EditorOptions {
     std::string accepted_levels;
     std::function<void(const std::string&)> echo;
     std::function<void(const std::string&)> advisory;
+    std::function<void(std::string)> plan_findings;
 };
 
 int execute_cli(const hotsplice_request_v1* request,hotsplice_result_v1* result,
@@ -75,6 +79,7 @@ struct Position {
 Position parse_position(std::string_view text,bool editor);
 
 Report inspect(const std::string& input,bool include_identity,const Callbacks& callbacks);
+Report export_command(const std::string& input,const Callbacks& callbacks);
 Report check_donor(const std::string& master,const std::string& donor,const Callbacks& callbacks);
 Report resolve_timecode(const std::string& input,Position position,int64_t slate_offset,
                         const Callbacks& callbacks);

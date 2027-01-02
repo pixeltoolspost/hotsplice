@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "codecs/h26x.hpp"
 #include "internal.hpp"
 #include "engine.hpp"
 #ifdef HOTSPLICE_MXF_WRITE
@@ -82,6 +83,10 @@ AVCodecID pcm_codec_id(const PcmFormat& pcm) {
 }
 
 AVCodecID picture_decoder(const Track& track) {
+    if (track.picture.is_h26x()) return track.picture.codec==PictureCodec::H264 ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC;
+    if (track.picture.codec==PictureCodec::Jpeg2000) return AV_CODEC_ID_JPEG2000;
+    if (track.picture.codec==PictureCodec::AvcIntra) return AV_CODEC_ID_H264;
+    if (track.picture.codec==PictureCodec::Mpeg2) return AV_CODEC_ID_MPEG2VIDEO;
     if (track.picture.is_cineform()) return AV_CODEC_ID_CFHD;
     return track.picture.is_dnx() ? AV_CODEC_ID_DNXHD : AV_CODEC_ID_PRORES;
 }
@@ -144,7 +149,8 @@ struct Demux {
             require(stream,"FFmpeg could not open every track for verification.");
             require(kind==Opaque || (stream->time_base.num==1 && stream->time_base.den==int(track.scale) &&
                     (displayed || stream->duration==int64_t(track.duration)) &&
-                    (stream->start_time==0 || stream->start_time==AV_NOPTS_VALUE)),
+                    // Reordered pictures start at the first display time, which coded_video() checks.
+                    (track.coded || stream->start_time==0 || stream->start_time==AV_NOPTS_VALUE)),
                     "FFmpeg stream timing differs");
             if (kind!=Opaque && !displayed)
                 require(adjacent_duration(stream->duration-int64_t(track.media_start),track.scale,
@@ -156,8 +162,11 @@ struct Demux {
                 const bool dnx_fields_without_fiel=track.picture.is_dnx() && track.field_type &&
                     std::none_of(track.video_extensions.begin(),track.video_extensions.end(),
                                  [](const Atom& atom){ return atom.type=="fiel"; });
+                // The MOV demuxer reports the sample-entry width. The decoder below
+                // still has to produce the narrower raster from the actual VC-3 data.
+                const auto demux_width=track.dnx_ares_width ? int(track.display_width>>16) : track.width;
                 require(p->codec_id==picture_decoder(track) && p->codec_tag==MKTAG(desc[4],desc[5],desc[6],desc[7]) &&
-                        p->width==track.width && p->height==track.height &&
+                        p->width==demux_width && p->height==track.height &&
                         (track.field_type==1 ? p->field_order==AV_FIELD_TT ||
                          (!track.picture.is_dnx() && p->field_order==AV_FIELD_TB) ||
                          (dnx_fields_without_fiel && p->field_order==AV_FIELD_UNKNOWN) :
@@ -442,9 +451,145 @@ void video_range(const Movie& master,const Movie& output,std::span<const Picture
     if (out_decoder) out_decoder->end();
 }
 
+// Packets in stored order, for pictures that can depend on each other. FFmpeg's own reading of the time and
+// sync tables is compared here. Nothing is decoded, because this build has no decoder for them.
+struct CodedPackets {
+    Demux input;
+    uint64_t next_index{};
+    int64_t first_decode{};
+    explicit CodedPackets(const Movie& movie) : input(movie,Video) {}
+    void read() {
+        const auto& packet=*input.packet;
+        const auto delta=int64_t(input.track.delta);
+        require(input.next(),"missing video packet");
+        const auto expected=input.track.frames.at(next_index);
+        require(packet.pos==int64_t(expected.offset) && packet.size==int(expected.size) && packet.pts!=AV_NOPTS_VALUE &&
+                packet.pts%delta==0,"FFmpeg video sample extent or display time differs");
+        if (!next_index) first_decode=packet.dts;
+        require(packet.dts==first_decode+int64_t(next_index)*delta,"FFmpeg decode times are uneven");
+        ++next_index;
+    }
+    int64_t shown() const { return input.packet->pts/int64_t(input.track.delta); }
+};
+
+// Display positions of one run, counted from the first one shown.
+void check_run_order(std::vector<int64_t> made,std::vector<int64_t> wanted,std::vector<int64_t> replaced) {
+    const auto first=[](const std::vector<int64_t>& all) { return *std::ranges::min_element(all); };
+    require(made.size()==wanted.size() && first(made)==first(replaced),"New pictures are shown at the wrong time.");
+    for (size_t i=0;i<made.size();++i)
+        require(made[i]-first(replaced)==wanted[i]-first(wanted),"New pictures are shown in the wrong order.");
+    std::ranges::sort(made);
+    std::ranges::sort(replaced);
+    require(made==replaced,"New pictures leave a gap or overlap their neighbors.");
+}
+
+void coded_video(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,const Callbacks& callbacks) {
+    CodedPackets m(master),o(output);
+    const auto same_headers=[&](const CodedPackets& other) {
+        const auto &a=*m.input.stream->codecpar,&b=*other.input.stream->codecpar;
+        same_color(a,b);
+        const bool same=a.extradata_size>0 && a.extradata_size==b.extradata_size &&
+            std::memcmp(a.extradata,b.extradata,size_t(a.extradata_size))==0;
+        // A fix may carry other encoder notes in its header. The new file keeps the master's.
+        require(same || (&other!=&o && m.input.track.coded->syntax.decoder_settings==other.input.track.coded->syntax.decoder_settings),
+                "FFmpeg found different picture settings");
+    };
+    same_headers(o);
+    if (h26x::partial_join(m.input.track,edits)) {
+        const auto samples=o.input.track.samples;
+        for (uint64_t i=0;i<samples;++i) {
+            if (i%64==0) callbacks.check();
+            m.read();
+            o.read();
+            const auto& packet=*o.input.packet;
+            require(packet.duration==m.input.packet->duration &&
+                    bool(packet.flags&AV_PKT_FLAG_KEY)==o.input.track.coded->sync[i],
+                    "FFmpeg found a different H.265 keyframe flag or packet duration.");
+        }
+        require(!m.input.next() && !o.input.next(),"FFmpeg found extra H.265 pictures.");
+        return;
+    }
+    std::optional<CodedPackets> donor;
+    std::vector<int64_t> made,wanted,replaced;
+    auto edit=edits.begin();
+    const auto samples=m.input.track.samples;
+    for (uint64_t i=0;i<samples;++i) {
+        if (i%64==0) {
+            callbacks.check();
+            callbacks.update(HOTSPLICE_VERIFYING,i,samples);
+        }
+        m.read();
+        o.read();
+        const bool replaces=edit!=edits.end() && edit->stored.uses_donor(i);
+        const auto* reference=&m;
+        if (replaces) {
+            if (!donor) {
+                donor.emplace(*edit->donor);
+                same_headers(*donor);
+                while (donor->next_index<edit->stored.donor_first) donor->read();
+            }
+            donor->read();
+            reference=&*donor;
+            made.push_back(o.shown());
+            wanted.push_back(donor->shown());
+            replaced.push_back(m.shown());
+        } else require(o.shown()==m.shown(),"An untouched picture is shown at another time.");
+        const auto &actual=*o.input.packet,&expected=*reference->input.packet;
+        auto flags=expected.flags;
+        // Without a dependency table, the new file can't say that nothing needs a picture. Players only use that to skip work.
+        if (replaces && m.input.track.coded->dependencies.empty()) flags&=~AV_PKT_FLAG_DISPOSABLE;
+        require(actual.flags==flags && actual.duration==m.input.packet->duration,"FFmpeg packet flags or duration differ");
+        if (actual.size!=expected.size || std::memcmp(actual.data,expected.data,size_t(actual.size))!=0)
+            throw std::runtime_error("compressed "+picture_profile(m.input.track)+" bytes differ at frame "+std::to_string(i));
+        if (replaces && i+1==edit->stored.end) {
+            check_run_order(std::move(made),std::move(wanted),std::move(replaced));
+            made={};
+            wanted={};
+            replaced={};
+            donor.reset();
+            ++edit;
+        }
+    }
+    require(edit==edits.end() && !m.input.next() && !o.input.next(),"extra video frames");
+    callbacks.update(HOTSPLICE_VERIFYING,samples,samples);
+}
+
+// What a player shows, in display order and with the edit list applied.
+std::vector<size_t> displayed_pictures(const Movie& movie,const Callbacks& callbacks) {
+    Demux input(movie,Video,true);
+    std::vector<std::pair<int64_t,size_t>> shown;
+    while (input.next()) {
+        callbacks.check();
+        const auto& packet=*input.packet;
+        if ((packet.flags & AV_PKT_FLAG_DISCARD) || packet.pts<0) continue;
+        shown.emplace_back(packet.pts,std::hash<std::string_view>{}({reinterpret_cast<const char*>(packet.data),size_t(packet.size)}));
+    }
+    std::ranges::sort(shown);
+    std::vector<size_t> pictures;
+    for (const auto& [time,picture]:shown) {
+        require(time==int64_t(pictures.size())*input.track.delta,"The displayed picture timing is ambiguous.");
+        pictures.push_back(picture);
+    }
+    require(pictures.size()==movie.tracks[Video].visible_samples(),"The displayed picture count disagrees with the edit list.");
+    return pictures;
+}
+
+void coded_display(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,const Callbacks& callbacks) {
+    auto expected=displayed_pictures(master,callbacks);
+    for (const auto& edit:edits) {
+        const auto source=displayed_pictures(*edit.donor,callbacks);
+        const auto& range=edit.displayed;
+        require(range.end<=expected.size() && range.donor_first+range.end-range.first<=source.size(),
+                "The requested range is outside the displayed pictures.");
+        std::copy_n(source.begin()+long(range.donor_first),range.end-range.first,expected.begin()+long(range.first));
+    }
+    require(displayed_pictures(output,callbacks)==expected,"A displayed picture differs from the requested edit.");
+}
+
 void video(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,
            std::span<const DecodeWindow> decode,
            const Callbacks& callbacks) {
+    if (master.tracks[Video].coded) return coded_video(master,output,edits,callbacks);
     constexpr unsigned max_workers=10;
     constexpr unsigned min_frames_per_worker=120;
     constexpr unsigned slice_threads=2;
@@ -645,14 +790,13 @@ PictureSample summarize(const AVFrame& frame,const AVPixFmtDescriptor& format) {
 }
 }
 
-void independent_verify(const Movie& master,const Movie& donor,const Movie& output,Range range,
+void independent_verify(const Movie& master,const Movie& output,const PictureEdit& edit,
                         DecodeWindow decode,const Callbacks& callbacks) {
     if (master.tracks[Timecode].id) timecode(master,output);
     for (size_t i=0;i<master.tracks.size();++i) {
         if (master.tracks[i].kind==Audio) pcm(master,output,i,callbacks);
         if (master.tracks[i].kind==Opaque) opaque(master,output,i,callbacks);
     }
-    const PictureEdit edit{&donor,range,range};
     video(master,output,{&edit,1},{&decode,1},callbacks);
 }
 
@@ -666,6 +810,7 @@ void independent_verify_many(const Movie& master,const Movie& output,std::span<c
 
 void independent_verify_display_many(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,
                                      const Callbacks& callbacks) {
+    if (master.tracks[Video].coded) return coded_display(master,output,edits,callbacks);
     struct Display {
         Demux input;
         uint64_t count=0;
@@ -774,11 +919,13 @@ struct MxfDemux {
             }
             require(video,"FFmpeg found no MXF picture stream.");
             const auto* p=video->codecpar;
+            const bool tiled=picture.picture.codec==PictureCodec::Jpeg2000; // the stored size can be whole tiles
             require(p->codec_id==picture_decoder(picture) &&
                     // The MXF demuxer reports the stored size, which may include padding.
-                    // NativeDecoder checks the exact size of each decoded picture.
-                    p->width>=picture.width && p->width<picture.width+16 &&
-                    p->height>=picture.height && p->height<picture.height+32 &&
+                    // NativeDecoder checks the exact size of each decoded picture. bmx gives narrow AVC-Intra its display width.
+                    p->width>=picture.width && (p->width<picture.width+16 ||
+                        (picture.picture.codec==PictureCodec::AvcIntra && p->width==picture.width/3*4) || tiled) &&
+                    p->height>=picture.height && (p->height<picture.height+32 || tiled) &&
                     (movie.mxf->scan_label_differs || bool(picture.field_type)==(p->field_order!=AV_FIELD_PROGRESSIVE && p->field_order!=AV_FIELD_UNKNOWN)),
                     "FFmpeg MXF picture description differs");
             require(uint64_t(video->time_base.num)*picture.scale==uint64_t(video->time_base.den)*picture.delta &&
@@ -823,7 +970,8 @@ struct MxfDemux {
         } while (is_padding());
         require(!(packet->flags & AV_PKT_FLAG_CORRUPT) && packet->size>0,"FFmpeg reported a damaged MXF packet");
         if (is_picture()) {
-            require((packet->flags & AV_PKT_FLAG_KEY) && packet->pts==int64_t(next_picture) && packet->dts==packet->pts,
+            // Dependent pictures are shown in another order. independent_verify_mxf() compares each one's time.
+            require(picture.coded || ((packet->flags & AV_PKT_FLAG_KEY) && packet->pts==int64_t(next_picture) && packet->dts==packet->pts),
                     "FFmpeg MXF picture flags or timing differ");
             ++next_picture;
         }
@@ -842,124 +990,177 @@ struct MxfDemux {
 
 // Every PCM byte outside the approved samples must match. The byte layers check the approved ones.
 struct SoundCheck {
-    const SoundChange* change{};
+    std::vector<std::pair<uint64_t,uint64_t>> changed; // sample ranges in order, none touching another
     size_t width{};
     uint64_t position{};
-    void compare(const AVPacket& expected,const AVPacket& actual) {
-        const auto frames=size_t(expected.size)/width;
-        for (size_t i=0;i<frames;++i,++position) {
-            if (position>=change->start && position<change->end) continue;
-            require(std::memcmp(expected.data+i*width,actual.data+i*width,width)==0,
-                    "FFmpeg found changed sound outside the replaced samples.");
+    void add(uint64_t first,uint64_t end) {
+        changed.emplace_back(first,end);
+        std::ranges::sort(changed);
+        std::vector<std::pair<uint64_t,uint64_t>> joined;
+        for (const auto& range:changed) {
+            if (joined.empty() || range.first>joined.back().second) joined.push_back(range);
+            else joined.back().second=std::max(joined.back().second,range.second);
         }
+        changed=std::move(joined);
+    }
+    void compare(const AVPacket& expected,const AVPacket& actual) {
+        const auto end=position+size_t(expected.size)/width;
+        const auto same=[&](uint64_t from,uint64_t to) {
+            if (from<to) require(std::memcmp(expected.data+(from-position)*width,actual.data+(from-position)*width,size_t(to-from)*width)==0,
+                                 "FFmpeg found changed sound outside the replaced samples.");
+        };
+        auto from=position;
+        for (const auto& [first,last]:changed) {
+            same(from,std::min(first,end));
+            from=std::max(from,std::min(last,end));
+        }
+        same(from,end);
+        position=end;
     }
 };
 }
 
-void independent_verify_mxf(const Movie& master,const Movie& donor,const Movie& output,Range range,DecodeWindow decode,
+void independent_verify_mxf(const Movie& master,const Movie& output,std::span<const PictureEdit> edits,std::span<const DecodeWindow> decode,
                             const std::vector<SoundChange>& changes,const Callbacks& callbacks) {
     const auto& picture=master.tracks[Video];
-    const bool replaces=range.first<range.end;
     MxfDemux m(master),o(output);
-    std::optional<MxfDemux> d;
     require(m.format->nb_streams==o.format->nb_streams,"FFmpeg MXF stream count differs");
     same_color(*m.video->codecpar,*o.video->codecpar);
     require(m.timecode()==o.timecode(),"FFmpeg MXF timecode differs");
-    if (replaces) {
-        d.emplace(donor);
-        same_color(*m.video->codecpar,*d->video->codecpar);
-        for (uint64_t i=0;i<range.donor_first;++i) {
-            callbacks.check();
-            require(d->next_picture_packet(),"FFmpeg found too few pictures in the fix");
-        }
-    }
     std::vector<SoundCheck> sounds(m.format->nb_streams);
     for (const auto& change:changes) {
         const auto stream=size_t(m.sounds.at(change.track));
         const auto& p=*m.format->streams[stream]->codecpar;
-        sounds[stream]={&change,size_t(p.ch_layout.nb_channels)*size_t(av_get_bits_per_sample(p.codec_id)/8),0};
+        sounds[stream].width=size_t(p.ch_layout.nb_channels)*size_t(av_get_bits_per_sample(p.codec_id)/8);
         require(sounds[stream].width!=0,"FFmpeg MXF PCM description differs");
+        sounds[stream].add(change.start,change.end);
     }
-    const bool same_place=master.file.size()==output.file.size();
-    std::optional<NativeDecoder> master_decoder,donor_decoder,out_decoder;
+    // Two files of one size can still hold pictures of other lengths.
+    const bool same_place=std::ranges::equal(picture.frames,output.tracks[Video].frames,[](Span a,Span b) {
+        return a.offset==b.offset && a.size==b.size;
+    });
+    struct Fix {
+        MxfDemux input;
+        std::optional<NativeDecoder> decoder{};
+        explicit Fix(const Movie& movie) : input(movie) {}
+    };
+    std::optional<Fix> fix;
+    std::vector<mpeg2::StoredClock> clocks; // for the fix in hand
+    std::optional<NativeDecoder> master_decoder,out_decoder;
+    auto edit=edits.begin();
+    auto window=decode.begin();
     uint64_t pictures=0;
     while (m.next()) {
         callbacks.check();
-        require(o.next() && m.packet->stream_index==o.packet->stream_index && m.packet->pts==o.packet->pts &&
-                m.packet->dts==o.packet->dts && m.packet->duration==o.packet->duration && m.packet->flags==o.packet->flags &&
-                (!same_place || m.packet->pos==o.packet->pos),"FFmpeg MXF packet order, timing or position differs");
+        constexpr auto misplaced="FFmpeg MXF packet order, timing or position differs";
+        const auto timed=[&](const AVPacket& expected,int64_t later) {
+            const auto shift=[&](int64_t time) { return time==AV_NOPTS_VALUE ? time : time+later; };
+            require(o.packet->pts==shift(expected.pts) && o.packet->dts==shift(expected.dts) && o.packet->flags==expected.flags,misplaced);
+        };
+        require(o.next() && m.packet->stream_index==o.packet->stream_index && m.packet->duration==o.packet->duration &&
+                (!same_place || m.packet->pos==o.packet->pos),misplaced);
+        if (!m.is_picture()) timed(*m.packet,0);
         const auto same=[](const AVPacket& a,const AVPacket& b) {
             return a.size==b.size && std::memcmp(a.data,b.data,size_t(a.size))==0;
         };
         if (!m.is_picture()) {
             auto& sound=sounds[size_t(m.packet->stream_index)];
-            if (sound.change) {
+            if (sound.width) {
                 require(m.packet->size==o.packet->size && size_t(m.packet->size)%sound.width==0,"FFmpeg MXF sound packet size differs");
                 sound.compare(*m.packet,*o.packet);
             } else require(same(*m.packet,*o.packet),"An untouched MXF track differs from the master.");
             continue;
         }
         const auto i=pictures++;
-        auto* reference=&m;
-        if (range.uses_donor(i)) {
-            require(d->next_picture_packet(),"FFmpeg found too few pictures in the fix");
-            reference=&*d;
+        const bool replaces=edit!=edits.end() && edit->stored.uses_donor(i);
+        if (replaces && !fix) {
+            fix.emplace(*edit->donor);
+            clocks=picture.picture.codec==PictureCodec::Mpeg2 ? mpeg2::new_clocks(picture,*edit) : std::vector<mpeg2::StoredClock>{};
+            same_color(*m.video->codecpar,*fix->input.video->codecpar);
+            for (uint64_t skipped=0;skipped<edit->stored.donor_first;++skipped) {
+                callbacks.check();
+                require(fix->input.next_picture_packet(),"FFmpeg found too few pictures in the fix");
+            }
         }
-        if (!same(*reference->packet,*o.packet))
+        if (replaces) require(fix->input.next_picture_packet(),"FFmpeg found too few pictures in the fix");
+        const auto& reference=replaces ? fix->input : m;
+        timed(*reference.packet,replaces ? int64_t(edit->stored.first)-int64_t(edit->stored.donor_first) : 0);
+        if (replaces && !clocks.empty()) {
+            const auto& clock=clocks.at(size_t(i-edit->stored.first));
+            require(clock.at+clock.value.size()<=size_t(reference.packet->size),"FFmpeg found another picture length in the fix");
+            av_ok(av_packet_make_writable(reference.packet),"copy FFmpeg packet");
+            std::ranges::copy(clock.value,reference.packet->data+clock.at);
+        }
+        if (!same(*reference.packet,*o.packet))
             throw std::runtime_error("compressed MXF picture bytes differ at frame "+std::to_string(i));
         check_color_model(*o.packet,picture.picture,i);
         callbacks.update(HOTSPLICE_VERIFYING,pictures,picture.samples);
-        if (i<decode.first || i>=decode.end) continue;
-        auto& decoder=reference==&m ? master_decoder : donor_decoder;
-        if (!decoder) decoder.emplace(picture,*reference->video->codecpar,4);
-        if (!out_decoder) out_decoder.emplace(picture,*o.video->codecpar,4);
-        decoder->decode(reference->packet);
-        out_decoder->decode(o.packet);
-        compare_frames(*decoder->frame,*out_decoder->frame,i);
+        while (window!=decode.end() && window->end<=i) ++window;
+        if (window!=decode.end() && i>=window->first) {
+            auto& decoder=replaces ? fix->decoder : master_decoder;
+            if (!decoder) decoder.emplace(picture,*reference.video->codecpar,4);
+            if (!out_decoder) out_decoder.emplace(picture,*o.video->codecpar,4);
+            decoder->decode(reference.packet);
+            out_decoder->decode(o.packet);
+            compare_frames(*decoder->frame,*out_decoder->frame,i);
+        }
+        if (replaces && i+1==edit->stored.end) {
+            if (fix->decoder) fix->decoder->end();
+            fix.reset();
+            ++edit;
+        }
     }
-    require(!o.next() && pictures==picture.samples,"FFmpeg found a different number of MXF pictures");
+    require(!o.next() && pictures==picture.samples && edit==edits.end(),"FFmpeg found a different number of MXF pictures");
     for (const auto& sound:sounds)
-        require(!sound.change || sound.position>=sound.change->end,"FFmpeg found too few samples in an edited MXF track");
+        require(sound.changed.empty() || sound.position>=sound.changed.back().second,"FFmpeg found too few samples in an edited MXF track");
     if (master_decoder) master_decoder->end();
-    if (donor_decoder) donor_decoder->end();
     if (out_decoder) out_decoder->end();
 }
 #endif
 
 // Read each picture by its place in the file. The checked decoder refuses a picture that doesn't match its track.
-std::vector<PictureSample> sample_pictures(const Movie& movie,std::span<const uint64_t> frames,const Callbacks& callbacks) {
-    const auto& track=movie.tracks[Video];
+struct PictureSampler::Reader {
+    const Movie& movie;
+    const Track& track;
     std::optional<Demux> mov;
-    const AVCodecParameters* parameters=nullptr;
 #ifdef HOTSPLICE_MXF_WRITE
     std::optional<MxfDemux> mxf;
-    if (movie.mxf) parameters=mxf.emplace(movie).video->codecpar;
 #endif
-    if (!parameters) parameters=mov.emplace(movie,Video).stream->codecpar;
+    const AVCodecParameters* parameters=nullptr;
     std::optional<NativeDecoder> decoder;
-    std::unique_ptr<AVPacket,void(*)(AVPacket*)> packet(av_packet_alloc(),[](AVPacket* p) { av_packet_free(&p); });
-    require(packet!=nullptr,"allocate FFmpeg packet");
-    std::vector<PictureSample> samples;
-    for (const auto frame:frames) {
-        callbacks.check();
-        const auto bytes=track.frames.at(frame);
-        av_packet_unref(packet.get());
-        av_ok(av_new_packet(packet.get(),int(bytes.size)),"allocate FFmpeg packet");
-        movie.file.read(bytes.offset,packet->data,bytes.size);
-        packet->pts=packet->dts=int64_t(frame);
-        packet->flags|=AV_PKT_FLAG_KEY;
-        if (!decoder) decoder.emplace(track,*parameters,4);
-        try {
-            decoder->decode(packet.get());
-        } catch (const std::runtime_error&) {
-            decoder.reset(); // An error can leave the decoder unusable.
-            samples.emplace_back();
-            continue;
-        }
-        const auto& picture=*decoder->frame;
-        const auto* format=av_pix_fmt_desc_get(static_cast<AVPixelFormat>(picture.format));
-        samples.push_back(format->comp[0].depth==8 ? summarize<uint8_t>(picture,*format) : summarize<uint16_t>(picture,*format));
+    std::unique_ptr<AVPacket,void(*)(AVPacket*)> packet{av_packet_alloc(),[](AVPacket* p) { av_packet_free(&p); }};
+
+    explicit Reader(const Movie& source) : movie(source),track(source.tracks[Video]) {
+        require(packet!=nullptr,"allocate FFmpeg packet");
+#ifdef HOTSPLICE_MXF_WRITE
+        if (movie.mxf) parameters=mxf.emplace(movie).video->codecpar;
+#endif
+        if (!parameters) parameters=mov.emplace(movie,Video).stream->codecpar;
     }
-    return samples;
+};
+
+PictureSampler::PictureSampler(const Movie& movie) : reader(std::make_unique<Reader>(movie)) {}
+PictureSampler::~PictureSampler()=default;
+
+PictureSample PictureSampler::sample(uint64_t frame,const Callbacks& callbacks) {
+    callbacks.check();
+    auto& packet=reader->packet;
+    auto& decoder=reader->decoder;
+    const auto bytes=reader->track.frames.at(frame);
+    av_packet_unref(packet.get());
+    av_ok(av_new_packet(packet.get(),int(bytes.size)),"allocate FFmpeg packet");
+    reader->movie.file.read(bytes.offset,packet->data,bytes.size);
+    packet->pts=packet->dts=int64_t(frame);
+    packet->flags|=AV_PKT_FLAG_KEY;
+    if (!decoder) decoder.emplace(reader->track,*reader->parameters,4);
+    try {
+        decoder->decode(packet.get());
+    } catch (const std::runtime_error&) {
+        decoder.reset(); // An error can leave the decoder unusable.
+        return {};
+    }
+    const auto& picture=*decoder->frame;
+    const auto* format=av_pix_fmt_desc_get(static_cast<AVPixelFormat>(picture.format));
+    return format->comp[0].depth==8 ? summarize<uint8_t>(picture,*format) : summarize<uint16_t>(picture,*format);
 }
 }

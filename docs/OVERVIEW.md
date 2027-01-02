@@ -6,7 +6,7 @@ First it checks that the fix matches the master's picture settings. Then it writ
 
 ![A row of eight frames. One is marked Media Offline. The corrected frame drops into its place and the other seven frames stay the same.](art/replace-one-frame.gif)
 
-It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm (picture only), and on [MXF masters](MXF.md). You can make one fix, or list up to 32 picture and sound fixes for a MOV master and get [one new file](COMMON-TASKS.md#put-several-fixes-in-one-new-master). An MXF master takes one fix at a time.
+It works on QuickTime MOV masters in ProRes, DNxHD, DNxHR and CineForm, H.264 and H.265 in MOV and MP4, and on [MXF masters](MXF.md). You can make one fix, or list up to 32 picture and sound fixes and get [one new file](COMMON-TASKS.md#put-several-fixes-in-one-new-master).
 
 It's for the end of the job, when the edit is locked and the master is finished. You choose the fix and where it goes, and the new movie has the same length and timing as the master. If only the sound is wrong, you can replace [part of a PCM mix or stem](EXAMPLES.md#replace-part-of-a-dialogue-stem) and keep the picture.
 

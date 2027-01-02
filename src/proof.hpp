@@ -29,8 +29,14 @@ std::vector<Range> stored_pictures(const File& master,const std::vector<PictureR
 void prove_output(const File& master,const File& output,bool new_pictures,
                   const std::vector<SoundRequest>& sounds,const Callbacks& callbacks);
 
+// For pictures that depend on each other. Reads the time, sync and dependency tables again and proves that each
+// replaced run is closed at both ends, starts at a real keyframe and is shown in its own order at the master's times.
+// The header lengths have to be the master's, or the ones that the frame table gives.
+void prove_hevc_join(const File& master,const File& output,const std::vector<PictureRequest>& pictures,const Callbacks& callbacks);
+void prove_coded_pictures(const File& master,const File& output,const std::vector<PictureRequest>& pictures,const Callbacks& callbacks);
+
 #ifdef HOTSPLICE_MXF_WRITE
-// Checks every sample of the edited MXF tracks against the request and the fix's own file.
+// Checks every sample of the edited MXF tracks against the request and the fix's own file. Offsets are verify_mxf's to check.
 void prove_mxf_sound(const File& master,const File& output,const std::vector<SoundRequest>& sounds,const Callbacks& callbacks);
 #endif
 
@@ -46,6 +52,8 @@ uint64_t big_endian(const uint8_t* bytes,size_t count);
 BoxExtent next_box(const File& file,uint64_t offset,uint64_t limit,bool top_level=false);
 std::optional<BoxExtent> find_box(const File& file,uint64_t begin,uint64_t end,
                                   std::string_view type,const Callbacks& callbacks,bool top_level=false);
+// Where a tkhd, mdhd or one-entry elst keeps its length.
+Span length_field(const File& file,const BoxExtent& header);
 void same_bytes(const File& master,uint64_t source,const File& output,uint64_t candidate,
                 uint64_t count,const Callbacks& callbacks,std::string_view detail);
 }

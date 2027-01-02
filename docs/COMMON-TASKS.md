@@ -130,7 +130,7 @@ If the replacement is shorter than the master's audio, the old sound stays after
 
 ## Put several fixes in one new master
 
-**You need:** a MOV master, and an export for each fix. You can mix picture and sound, up to 32 fixes. Each fix is the same kind of export as in the tasks above. An MXF master takes one fix at a time.
+**You need:** a master, and an export for each fix. You can mix picture and sound, up to 32 fixes. Each fix is the same kind of export as in the tasks above. If the master is an MXF, see [MXF masters](MXF.md) for the extra rules.
 
 **1. Write the list.** Save it as `fixes.json` in the folder with your files. [Fix lists](FIX-LISTS.md#2-write-the-list) has an example to copy and explains every word in it.
 
@@ -246,7 +246,8 @@ A refusal means no new movie was written. Your master and fix are unchanged. Run
 | The timecode was refused | Confirm it with [`timecode`](#find-the-frame-or-timecode), or use a frame number. |
 | The audio format differs | Export the sound again with the master's sample rate and bit depth. |
 | The levels of the fix look wrong | Export the fix at the [master's data levels](MATCH-YOUR-EXPORT.md#data-levels). If you meant to change them, add `--accept-levels`. |
-| The file is an MP4, MKV, H.264 or HEVC | These aren't supported. See [formats](FORMATS.md). |
+| The master can only be cut at certain keyframes | Export a fix that covers the range in the message. See [H.264 and H.265](FORMATS.md#h264-and-h265). |
+| The file is an MKV | Export a standard MOV or MP4 in a supported format. |
 | The new name is already in use | Choose another name. |
 | The drive can't take the new file | On a Mac, save to an APFS drive with room for a full copy of the movie. |
 

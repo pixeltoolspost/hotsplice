@@ -4,12 +4,15 @@
 
 - **Change the length.** Every fix replaces the same number of frames or samples, and the new movie runs as long as the master.
 - **Convert a fix.** The fix has to [match the master](MATCH-YOUR-EXPORT.md).
-- **Open MP4, MKV, H.264 or HEVC.**
+- **Open MKV.** Use a supported MOV, MP4 or MXF instead.
+- **Cut H.264, H.265 or XDCAM at any frame.** A fix must start and end at proven cut points in [H.264 and H.265](FORMATS.md#h264-and-h265) and [XDCAM](MXF.md#xdcam). If there are no usable cut points within the master, replace the whole movie.
+- **Decode H.264, H.265, XDCAM, AVC-Intra or JPEG 2000.** Hot/Splice checks the stored pictures and doesn't look at the image. You can have [another decoder on your computer compare them](VERIFICATION.md#check-the-pictures-with-another-decoder). Play both cuts yourself either way.
+- **Find every damaged H.264 or H.265 picture.** The slice check can find an isolated missing slice in a fix with a consistent slice layout. Damage inside a slice and missing slices in pictures with changing layouts can still pass.
+- **Repair DCP, IMF or HTJ2K.** A DCP or IMF package lists checksums for its files. Changing a file alone would leave the package inconsistent.
 - **Replace compressed sound**, such as AAC. Sound fixes are [PCM only](CLI.md#replace-pcm-audio).
-- **Put a list of fixes into an MXF.** [MXF masters](MXF.md) take one fix at a time. A [fix list](FIX-LISTS.md) puts 2 to 32 fixes into a MOV master, and its sound fixes start and end with hard cuts.
-- **Fix sound in a CineForm master.** Those take picture fixes only.
+- **Fade a sound fix in a fix list.** A [fix list](FIX-LISTS.md) puts 2 to 32 fixes into one new master, and its sound fixes start and end with hard cuts.
 
-DNxHD, DNxHR and CineForm work in [specific sizes and types](FORMATS.md#dnxhd-and-dnxhr-mov).
+DNxHD, DNxHR and CineForm work in [specific sizes and types](FORMATS.md#dnxhd-and-dnxhr-mov). For narrow DNxHD in MOV, both files must carry the tested Resolve 720p 100 labels.
 
 ## Disk and folders
 

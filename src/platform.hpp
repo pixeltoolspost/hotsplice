@@ -4,8 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace patch::platform {
@@ -20,7 +23,20 @@ struct FileInfo {
     bool same_snapshot(const FileInfo& other) const;
 };
 
+// Another program has the file open and won't let anyone else read it.
+class FileInUse : public std::system_error {
+public:
+    FileInUse(std::error_code code,const std::string& name)
+        : std::system_error(code),message_(name+" is in use by another program. Close it there, or wait until that program has finished, then try again.") {}
+    const char* what() const noexcept override { return message_.c_str(); }
+private:
+    std::string message_;
+};
+
+// On Windows, nobody can rename or delete the file until it's closed again.
 Handle open_input(const std::filesystem::path& path);
+// For files that may turn out to be someone else's. Everybody can still rename or delete them.
+Handle open_shared(const std::filesystem::path& path);
 Handle open_readback(Handle handle);
 void close(Handle handle) noexcept;
 
@@ -31,6 +47,7 @@ public:
     UniqueHandle(const UniqueHandle&) = delete;
     UniqueHandle& operator=(const UniqueHandle&) = delete;
     Handle get() const { return value_; }
+    Handle release() { return std::exchange(value_,invalid_handle); }
 private:
     Handle value_;
 };
@@ -63,6 +80,25 @@ std::vector<Attribute> attributes(Handle handle);
 void set_attributes(Handle handle,const std::vector<Attribute>& values);
 
 uint64_t random_name_value();
+
+// Runs another program with an open file as its input. Everything it prints, errors included, comes back in one stream.
+class Program {
+public:
+    Program(const std::filesystem::path& program,const std::vector<std::string>& arguments,Handle input);
+    ~Program(); // stops the program if it's still running, and waits until it has let go of its files
+    Program(const Program&) = delete;
+    Program& operator=(const Program&) = delete;
+    // Nothing if the program is quiet for this long, and zero bytes once it has closed its output.
+    std::optional<size_t> read(char* data,size_t size,int milliseconds);
+    // The exit status, or nothing if the program is still running after this long.
+    std::optional<int> wait(int milliseconds);
+private:
+    Handle output_{invalid_handle};
+    intptr_t process_{};
+#ifdef _WIN32
+    Handle job_{invalid_handle};
+#endif
+};
 
 class Directory {
 public:

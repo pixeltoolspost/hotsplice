@@ -20,6 +20,20 @@ struct Elements {
     uint64_t count{};
 };
 
+struct BroadcastPart {
+    uint64_t first{}, end{};
+    uint16_t number{}, total{};
+};
+
+struct Broadcast {
+    std::vector<UL> specification_ids;
+    std::string_view label;
+    std::string shim;
+    std::optional<uint8_t> pse, loudness;
+    std::vector<BroadcastPart> parts;
+    bool core{}, dpp{};
+};
+
 struct Inventory {
     std::string_view pattern;
     UL pattern_ul{};
@@ -28,11 +42,13 @@ struct Inventory {
     uint64_t run_in{}, partitions{}, index_segments{};
     bool rip{};
     std::string refusal;
+    Broadcast broadcast;
 
     // These fields are populated only after the picture layout checks pass.
     std::string_view profile;
     UL coding_ul{};
     uint32_t width{}, height{}, depth{}, cid{};
+    uint16_t picture_transfer_characteristic{}; // recognized H.273 code, or zero
     uint32_t rate{}, rate_den{}, picture_track_id{}, picture_track_number{}, body_sid{}, index_sid{};
     uint64_t timecode_start{}, frames{};
     uint16_t timecode_base{};
@@ -99,6 +115,7 @@ struct Document {
     std::vector<UL> elements;      // element order in every content package
     std::vector<Package> packages;
     std::vector<Span> pictures;    // empty after video.frames takes them
+    std::vector<std::array<uint8_t,3>> seeks; // the start of each index entry: display offset, keyframe offset and flags
     Track video,clock;
     std::vector<Sound> sounds;     // programme track order
     std::vector<Track> retained;
@@ -106,16 +123,18 @@ struct Document {
     Bytes programme;               // material package UMID
     uint64_t stream_bytes{},timecode_frames{};
     uint32_t timecode{},body_sid{},index_sid{};
+    unsigned d10{}; // ST 386 mapping variant, or zero
     uint64_t clip_padding{}; // zeros after the last picture of a clip
     bool clip_wrapped{},constant_index{},trailing_entry{},scan_label_differs{},avid_labels{},source_clock{},has_object_directory{},has_peak_envelope{};
     bool aligned{},has_fill{};
+    bool opaque_picture{}; // The audio path checked placement and length without reading picture payloads.
 };
 
 // A run of the new file: either a span of an input or bytes built for it.
 struct Copy {
     const File* file{};
     Span source{};
-    Bytes built;
+    Bytes built{};
     uint64_t zeros{};
     uint64_t size() const { return file ? source.size : built.size()+zeros; }
 };
@@ -129,13 +148,20 @@ bool detects(const File& file);
 Inventory read(const File& file,const Callbacks& callbacks);
 // Throws unless the file is one complete, clip-wrapped PCM track.
 SoundAtom read_sound_atom(const File& file,const Callbacks& callbacks);
-std::shared_ptr<Document> read_document(const File& file,const Callbacks& callbacks,hotsplice_phase phase);
+std::shared_ptr<Document> read_document(const File& file,const Callbacks& callbacks,hotsplice_phase phase,bool audio_master);
 bool is_fill(const UL& key);
 bool is_picture(const UL& key);
 bool is_partition(const UL& key);
 bool is_index(const UL& key);
 bool is_random_index(const UL& key);
-Layout plan_layout(const Movie& master,const Movie& donor,Range range);
+// A player that reads one section alone needs it to start with a whole picture where the master's does.
+void check_section_starts(const Movie& master,std::span<const PictureEdit> edits);
+// Picture fixes in stored order.
+// Refuses pictures that this master's layout can't take. True when the file has to be laid out again.
+bool check_layout(const Movie& master,std::span<const PictureEdit> edits);
+std::vector<uint64_t> pse_offsets(const Movie& master);
+Layout plan_layout(const Movie& master,std::span<const PictureEdit> edits,std::span<const uint64_t> pse={});
 std::string hex(const UL& label);
+std::string descriptor_difference(const Bytes& master,const Bytes& fix);
 
 }

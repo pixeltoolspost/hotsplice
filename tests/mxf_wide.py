@@ -7,6 +7,7 @@ result comes from system FFmpeg packet hashes and from this file's own KLV walk,
 Fixtures are generated, so a pass is laboratory evidence and says nothing about files from an editing system."""
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -18,14 +19,16 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
+import types
+from concurrent.futures import ThreadPoolExecutor
 from xml.etree import ElementTree
-
-if os.name != "nt":
-    import pty
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mxf_reader import klvs, property_offset
+if os.name != "nt":
+    import pty  # only the terminal checks use it
 
 BUILD, WORK, GROUP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
 BMX = Path(sys.argv[4]) if len(sys.argv) > 4 else None
@@ -39,6 +42,8 @@ def run(*args, timeout=600):
     text = (result.stdout + result.stderr).decode(errors="replace")
     assert "Sanitizer" not in text and "runtime error:" not in text, text[-3000:]
     assert result.returncode >= 0, (args, result.returncode, text[-2000:])
+    if os.name == "nt":
+        assert result.returncode < 0xC0000000, (args, hex(result.returncode), text[-2000:])
     return result
 
 
@@ -50,7 +55,7 @@ def ok(*args, **options):
 
 def refused(why, *args, output=None):
     result = run(CLI, "--verbose", *args)
-    text = (result.stdout + result.stderr).decode()
+    text = (result.stdout + result.stderr).decode().replace("\r\n", "\n")  # Windows ends its lines with both
     assert result.returncode > 0 and why in text, (why, args, result.returncode, text[-1500:])
     assert output is None or not output.exists()
     assert not list(WORK.glob(".media-patch-*")), "a staging file was left behind"
@@ -420,7 +425,7 @@ def resolve(folder):
             output.unlink()
             print("PASS", name, "sound", bits, "bit,", channels, "channels", flush=True)
     print(f"{sum(passed)} of {len(passed)} Resolve pairs passed in {folder}")
-    assert all(passed)
+    assert passed and all(passed)
 
 
 def exported(name, source):
@@ -483,9 +488,12 @@ def commands():
         ok(CLI, "overwrite", "-i", master, "-patch", fix, *marks, output)
         assert output.read_bytes() == expected
         output.unlink()
-        guided([master, fix, "", f"in {FIRST} dur {COUNT}f source-in {DONOR_FIRST}"], output)
-        assert output.read_bytes() == expected
-        output.unlink()
+        if os.name == "nt":
+            print("NOT EXERCISED: guided terminal route needs a POSIX pseudo-terminal", name, flush=True)
+        else:
+            guided([master, fix, "", f"in {FIRST} dur {COUNT}f source-in {DONOR_FIRST}"], output)
+            assert output.read_bytes() == expected
+            output.unlink()
         # The whole fix by timecode, through the shorthand, batch and guided routes.
         ok(CLI, "-i", master, "-patch", fix, "-at", "01:00:00:03", output)
         expected = output.read_bytes()
@@ -507,7 +515,10 @@ def commands():
         assert not output.exists()
         ok(CLI, "audio", "-i", master, "-audio", patch, *sound, output)
         assert output.read_bytes() == patched(master, 3, 1, 1, [(0, 0)], 5 * 1920, wave_data(patch), 1, 2 * 1920)
-        print("PASS donor check, timecode, dry run, marks, guided, batch and sound", name, flush=True)
+        routes = "donor check, timecode, dry run, marks, batch and sound"
+        if os.name != "nt":
+            routes += ", guided"
+        print("PASS", routes, name, flush=True)
 
 
 # OP-Atom -------------------------------------------------------------------------------------
@@ -759,17 +770,160 @@ def linked():
     places += [rng.randrange(item.value - 16, item.end) for item in items for _ in range(3) if item.end > item.value]
     picture = max(items, key=lambda item: item.end - item.value)
     places += [rng.randrange(picture.value, picture.end) for _ in range(30)]
-    for at in places:
-        forged_data = bytearray(data)
-        forged_data[at] ^= 1 << rng.randrange(8)
-        bad.write_bytes(forged_data)
-        assert run(CLI, "verify", plan, bad).returncode > 0 and run(CHECKS, "bytes", master, fix, bad, 9, 14, 2).returncode > 0, at
+
+    def caught(number, at, bit):
+        forged_data, path = bytearray(data), WORK / f"l-bad-{number}.mxf"
+        forged_data[at] ^= 1 << bit
+        path.write_bytes(forged_data)
+        assert run(CLI, "verify", plan, path).returncode > 0 and run(CHECKS, "bytes", master, fix, path, 9, 14, 2).returncode > 0, at
+        path.unlink()
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(caught, range(len(places)), places, [rng.randrange(8) for _ in places]))
     for forged_data in (data[:-1], data + b"\0", master.read_bytes()):
         bad.write_bytes(forged_data)
         assert run(CLI, "verify", plan, bad).returncode > 0 and run(CHECKS, "bytes", master, fix, bad, 9, 14, 2).returncode > 0
     assert run(CHECKS, "bytes", master, fix, output, 9, 14, 2).returncode == 0
     assert run(CHECKS, "decode", master, fix, output, 9, 14, 2).returncode == 0
     print(f"PASS {len(places) + 3} forged OP-Atom outputs refused by the full check and by the byte check alone", flush=True)
+
+
+def held(path, access, sharing):
+    """Another Windows program that has a file open, and what it lets others do with it meanwhile."""
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateFileW.restype, api.CreateFileW.argtypes = wintypes.HANDLE, [wintypes.LPCWSTR, *[wintypes.DWORD] * 2, ctypes.c_void_p, *[wintypes.DWORD] * 2, wintypes.HANDLE]
+    api.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = api.CreateFileW(str(path), access, sharing, None, 3, 0, None)
+    assert handle != wintypes.HANDLE(-1).value, ctypes.WinError(ctypes.get_last_error())
+    return contextlib.closing(types.SimpleNamespace(close=lambda: api.CloseHandle(handle)))
+
+
+@contextlib.contextmanager
+def locked_start(path):
+    """Another Windows program that has locked the first bytes of a file."""
+    import msvcrt
+    with path.open("r+b") as file:
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 4096)
+        try:
+            yield
+        finally:
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 4096)
+
+
+def busy():
+    """Other programs use the folder of an OP-Atom master. They can't stop a repair, and a repair doesn't get in their way."""
+    master, fix = bmx("b-base", "dnxhd", "1237", "25", (1, 1), (), "01:00:00:00", (), "avid")
+    plan, data, problems = WORK / "b.json", fix.read_bytes(), []
+    plan.write_bytes(ok(CLI, "plan", master, fix, 9, 14, 2))
+    stem = sorted(WORK.glob("b-base-master_a*.mxf"))[1]
+    other = WORK / "b-export.mxf"
+    other.write_bytes(data)
+
+    def attempt(name, why, *args, output=None):
+        """Every case runs, so that one report shows them all."""
+        result = run(CLI, *args)
+        text = (result.stdout + result.stderr).decode().strip()
+        good = why in text and result.returncode > 0 if why else result.returncode == 0
+        print("PASS" if good else "FAIL", name + ":", (text.splitlines() or ["done"])[-1][:260] if why or not good else "done", flush=True)
+        problems.extend([] if good else [name])
+
+    if os.name == "nt":
+        read, everything, share_all = 0x80000000, 0xC0010000, 7
+        with held(other, read, 0):
+            attempt("an unrelated export that nobody else may open", None, "plan", master, fix, 9, 14, 2)
+        with held(other, everything, share_all):  # as another Hot/Splice holds the movie that it has just finished
+            attempt("a movie that another repair has just finished", None, "plan", master, fix, 9, 14, 2)
+        with locked_start(other):
+            attempt("an unrelated file with locked bytes", None, "plan", master, fix, 9, 14, 2)
+        for name, path in (("sound file", stem), ("master", master), ("fix", fix)):
+            with held(path, read, 0):
+                attempt(f"a {name} in use", f"{path.name} (in use by" if path == stem else f"{path.name} is in use by another program", "plan", master, fix, 9, 14, 2)
+        with locked_start(stem):
+            attempt("a sound file with locked bytes", f"{stem.name} (in use by another program)", "plan", master, fix, 9, 14, 2)
+        with held(fix, read, 0):
+            attempt("a check-donor with the fix in use", f"{fix.name} is in use by another program", "check-donor", master, fix)
+        attempt("the same files once they are free", None, "plan", master, fix, 9, 14, 2)
+
+    # The needed sound may be any file that can't be read, so all of them are named. Order in the folder doesn't matter.
+    others = [WORK / f"{name}-export.mxf" for name in ("000", "zzz", *(f"b-more-{i:02}" for i in range(20)))]
+    for path in others:
+        path.write_bytes(data)
+    if os.name == "nt":
+        def unreadable(paths):
+            stack = contextlib.ExitStack()
+            for path in paths:
+                stack.enter_context(held(path, read, 0))
+            return stack
+        user, why = {}, "(in use by another program)"
+    else:
+        @contextlib.contextmanager
+        def unreadable(paths):
+            for path in paths:
+                path.chmod(0)
+            try:
+                yield
+            finally:
+                for path in paths:
+                    path.chmod(0o644)
+        user, why = {"user": 65534} if os.geteuid() == 0 else {}, "(couldn't be opened)"  # root can read everything
+
+    def unread(name, paths, *named):
+        with unreadable(paths):
+            result = subprocess.run([str(a) for a in (CLI, "plan", master, fix, 9, 14, 2)], capture_output=True, **user)
+        text = (result.stdout + result.stderr).decode(errors="replace").strip()
+        good = result.returncode == 0 if not named else result.returncode > 0 and all(part in text for part in named)
+        print("PASS" if good else "FAIL", name + ":", text.splitlines()[-1][:700] if named or not good else "done", flush=True)
+        problems.extend([] if good else [name])
+    unread("nothing unreadable", [])
+    unread("unreadable files of other clips", others)
+    unread("a sound file and two others unreadable", [others[0], stem, others[1]], *(f"{path.name} {why}" for path in (others[0], stem, others[1])))
+    unread("both sound files and many others unreadable", [*others, *sorted(WORK.glob("b-base-master_a*.mxf"))],
+           *(f"{path.name} {why}" for path in sorted(WORK.glob("b-base-master_a*.mxf"))), " more")
+    for path in others:
+        path.unlink()
+
+    # Files come and go beside the master while it is read. Nobody may be kept from deleting or renaming one.
+    stop, blocked, changed = threading.Event(), [], [0] * 6
+
+    def churn(worker):
+        for count in itertools.count():
+            if stop.is_set():
+                return
+            path = WORK / f"b-{worker}-{count}.mxf"
+            path.write_bytes(data[:300000])
+            time.sleep(.001 * (count % 4))
+            for step in (lambda: path.replace(moved), lambda: moved.unlink()):
+                moved = path.with_name("m" + path.name)
+                for _ in range(200):
+                    try:
+                        step()
+                        break
+                    except PermissionError as error:
+                        blocked.append(str(error))
+                        time.sleep(.005)
+            changed[worker] += 1
+
+    for name, commands in (("nobody else", 0), ("repairs in the same folder", 60)):
+        stop.clear()
+        blocked.clear()
+        changed[:] = [0] * 6
+        with ThreadPoolExecutor(6) as writers, ThreadPoolExecutor(3) as readers:
+            jobs = [writers.submit(churn, i) for i in range(6)]
+            try:
+                results = list(readers.map(lambda _: run(CLI, "plan", master, fix, 9, 14, 2), range(commands)))
+                time.sleep(0 if commands else 3)
+            finally:
+                stop.set()
+            for job in jobs:
+                job.result()
+        failed = [(r.stdout + r.stderr).decode().strip().splitlines()[-1][:200] for r in results if r.returncode]
+        good = not blocked and not failed
+        print("PASS" if good else "FAIL", f"files changing beside {name}: {sum(changed)} moved and deleted, {len(blocked)} blocked, "
+              f"{len(failed)} of {commands} commands failed", *sorted(set(failed))[:2], *blocked[:1], flush=True)
+        problems.extend([] if good else ["files changing beside " + name])
+    assert not problems, problems
 
 
 def folder_link(link, folder):
@@ -819,7 +973,7 @@ def moved():
             file.seek(60000)
             file.write(b"changed")
 
-    def attempt(command, role, how, *, after=None, back=False):
+    def attempt(command, role, how, *, after=None, back=False, mxf=False):
         """Run one command and swap one of its folders after it has started to write."""
         name = f"{command}: {role} folder {how}" + (", then put back" if back else f", {after.__name__.replace('_', ' ')}" if after else ", same contents")
         for _ in range(40):
@@ -827,7 +981,7 @@ def moved():
             shutil.rmtree(place, ignore_errors=True)
             if command == "audio":
                 readers = ([whole], sound)
-            elif command == "splice-many":
+            elif command == "splice-many" and not mxf:
                 readers = ([mov_master], mov_fix)
             else:
                 readers = ([master, *stems], fix)
@@ -844,7 +998,7 @@ def moved():
                 fill(place / f"{each}-real" if linked_folder else folders[each], files)
                 if linked_folder:
                     folder_link(folders[each], place / f"{each}-real")
-            a, b, output = folders["master"] / contents["master"][0].name, folders["fix"] / contents["fix"][0].name, folders["output"] / ("new.mov" if command == "splice-many" else "new.mxf")
+            a, b, output = folders["master"] / contents["master"][0].name, folders["fix"] / contents["fix"][0].name, folders["output"] / ("new.mov" if command == "splice-many" and not mxf else "new.mxf")
             recipe = place / "recipe.json"
             if command == "apply":
                 recipe.write_bytes(ok(CLI, "plan", a, b, 9, 14, 2))
@@ -909,14 +1063,16 @@ def moved():
         (folder / stems[1].name).unlink()
 
     for how in ("replaced", "link pointed elsewhere"):
-        attempt("apply", "master", how, after=changed_stem)
-        attempt("apply", "master", how, after=missing_stem)
+        for after in (changed_stem, missing_stem):
+            attempt("apply", "master", how, after=after)
+            attempt("splice-many", "master", how, after=after, mxf=True)
         for command in ("apply", "splice-many", "audio"):
             attempt(command, "fix", how)
             attempt(command, "output", how)
             attempt(command, "master", how, back=True)
         attempt("audio", "master", how)
         attempt("splice-many", "master", how)
+        attempt("splice-many", "master", how, mxf=True)
     shutil.rmtree(WORK / "v")
     assert not problems, problems
 
@@ -984,6 +1140,68 @@ def field_rows(source, target, rows, chosen=lambda unit, field: True, places=(0x
     return target
 
 
+def without_grid(source, target, chosen=lambda n: True):
+    """Write an alignment grid (KAG) of zero, meaning not stated, into the chosen partitions."""
+    data = bytearray(source.read_bytes())
+    partitions = [k for k in klvs(bytes(data)) if k.key[:13] == bytes.fromhex("060e2b34020501010d01020101") and k.key[13] in (2, 3, 4)]
+    assert len(partitions) > 1
+    for n, item in enumerate(partitions):
+        if chosen(n):
+            struct.pack_into(">I", data, item.value + 4, 0)
+    target.write_bytes(data)
+    return target
+
+
+def no_grid():
+    """Omneon servers and others leave the grid at zero. ST 377-1 allows it, and says readers must not depend on the value."""
+    for codec, profile, extra in (("prores", "422", ("--kag-size-512",)), ("prores", "hq", ("--part", "5")), ("dnxhd", "1235", ("--kag-size-512",))):
+        plain, fix = bmx("r-grid", codec, profile, "25", (1, 1), extra)
+        none, none_fix = (without_grid(path, WORK / f"r-zero-{path.name}") for path in (plain, fix))
+        repair(f"r-grid-both-{profile}", none, none_fix)
+        repair(f"r-grid-master-{profile}", none, fix)
+        repair(f"r-grid-fix-{profile}", plain, none_fix)
+        for part in (0, 1):
+            repair(f"r-grid-only-{part}-{profile}", without_grid(plain, WORK / "r-one.mxf", lambda n: n == part), fix)
+
+
+def footer_label():
+    """Premiere Pro CS5 writes one container label with another registry version in the footer. That byte names no container."""
+    master, fix = bmx("r-container", "prores", "422", "25", (1,))
+    data = bytearray(master.read_bytes())
+    footer = [k for k in klvs(bytes(data)) if k.key[:14] == bytes.fromhex("060e2b34020501010d0102010104")][-1]
+    count, = struct.unpack_from(">I", data, footer.value + 80)
+    places = [footer.value + 88 + 16 * i for i in range(count)]
+    for at in places:
+        data[at + 7] ^= 3
+    changed = WORK / "r-footer.mxf"
+    changed.write_bytes(data)
+    repair("r-footer-label", changed, fix)
+    data[places[0] + 14] ^= 0x40
+    wrong = WORK / "r-wrong.mxf"
+    wrong.write_bytes(data)
+    print("PASS refused another container in the footer", refused("labels disagree", "plan", wrong, fix, 3, 4, 0), flush=True)
+
+
+def empty_index_entries():
+    """Sony cameras write an empty list of index entries beside a constant picture size, with the size an entry would have."""
+    master, fix = bmx("r-entries", "dnxhd", "1235", "25", (1,), ("--kag-size-512",))
+    for size in (0, 11, 15):
+        data = bytearray(master.read_bytes())
+        segments = [k for k in klvs(bytes(data)) if k.key[:15] == bytes.fromhex("060e2b34025301010d010201011001")]
+        assert segments
+        for item in segments[::-1]:
+            space = next(k for k in klvs(bytes(data)) if k.start == item.end)
+            assert space.key[8:13] == bytes.fromhex("0301021001") and space.end - space.start >= 60
+            value = data[item.value:item.end] + struct.pack(">HHII", 0x3F0A, 8, 0, size)
+            rest = space.end - item.start - 20 - len(value) - 20
+            data[item.start:space.end] = (item.key + b"\x83" + len(value).to_bytes(3, "big") + value +
+                                          space.key + b"\x83" + rest.to_bytes(3, "big") + bytes(rest))
+        changed = WORK / f"r-entries-{size}.mxf"
+        changed.write_bytes(data)
+        assert len(data) == master.stat().st_size
+        repair(f"r-empty-entries-{size}", changed, fix)
+
+
 def frame_height_labels():
     """An Avid MXF writer from the BBC labels each field of a 1080i picture 1080 rows high. The compression ID says it has 540."""
     for cid, rate in (("1242", "25"), ("1241", "30000/1001"), ("1244", "25")):
@@ -1012,26 +1230,34 @@ def codec_messages():
     at = original.index(bytes.fromhex("0401020271")) - 8
     dnx, path = original[at:at + 16], WORK / "r-codec.mxf"
     pack = next(iter(klvs(original)))
-    unaligned = lambda data: data[:pack.value + 4] + bytes(4) + data[pack.value + 8:]
-    damaged, other = "damaged, unfinished or inconsistent. Export it again.", "This MXF is not supported. The picture is not DNxHD, DNxHR or ProRes."
+    broken = lambda data: data[:pack.value + 8] + b"\1" + data[pack.value + 9:]  # the partition gives another place as its own
+    damaged, other = "damaged, unfinished or inconsistent. Export it again.", "This MXF is not supported. The picture is not DNxHD, DNxHR, ProRes, XDCAM MPEG-2, D-10/IMX, AVC-Intra or JPEG 2000."
+    standard = "This MXF is not supported. This MPEG-2 profile can't be repaired."
+    d10_mismatch = "D-10 picture coding and element key disagree."
     for name, coding, change, why in (
-            ("MPEG-2", "060e2b34040101030401020201040300", bytes, other),
-            ("MPEG-2 without alignment", "060e2b34040101030401020201040300", unaligned, other),
-            ("MPEG-4 without alignment", "060e2b34040101030401020201200000", unaligned, other),
-            ("Avid's ProRes label without alignment", "060e2b34040101010e04020102110400", unaligned, "This MXF is not supported. Avid's own form of ProRes MXF"),
+            ("D-10 coding on a DNx element", "060e2b34040101010401020201020101", bytes, d10_mismatch),
+            ("D-10 coding in a broken file", "060e2b34040101010401020201020101", broken, damaged),
+            ("unqualified MPEG-2 label", "060e2b34040101010401020201020107", bytes, standard),
+            ("unqualified MPEG-2 label in a broken file", "060e2b34040101010401020201020107", broken, standard),
+            ("MPEG-4", "060e2b34040101030401020201200000", bytes, other),
+            ("MPEG-4 in a broken file", "060e2b34040101030401020201200000", broken, other),
+            ("Avid's ProRes label in a broken file", "060e2b34040101010e04020102110400", broken, "This MXF is not supported. Avid's own form of ProRes MXF"),
             ("Avid's ProRes label", "060e2b34040101010e04020102110400", bytes, "This MXF is not supported. Avid's own form of ProRes MXF"),
-            ("DNxHD without alignment", dnx.hex(), unaligned, damaged)):
+            ("DNxHD in a broken file", dnx.hex(), broken, damaged)):
         path.write_bytes(change(original.replace(dnx, bytes.fromhex(coding))))
         # Inspect still lists the parts of a sound file in another codec.
-        for command in (("plan", path, fix, 3, 4, 0), *([("inspect", path)] if change is unaligned else [])):
+        for command in (("plan", path, fix, 3, 4, 0), *([("inspect", path)] if change is broken else [])):
             text = refused(why, *command)
-            assert why == damaged or "damaged" not in text, text
+            assert ("damaged" in text) == (why in (damaged, d10_mismatch)), text
             print("PASS refused", command[0], name, text, flush=True)
 
 
 def refusals():
     display_width_labels()
     frame_height_labels()
+    no_grid()
+    footer_label()
+    empty_index_entries()
     codec_messages()
     output = WORK / "refused.mxf"
     master, fix = bmx("r-base", "prores", "hq", "25", (1, 1), ("--kag-size-512",))
@@ -1046,7 +1272,7 @@ def refusals():
     ok("ffmpeg", "-nostdin", "-v", "error", "-i", fix, "-map", "0:v", "-c", "copy", movie)
     pair("Set the file format to MXF OP1a", master, movie)
     pair("Set the file format to QuickTime MOV", movie, fix, "-at", 0)
-    pair("descriptors differ", hd, ffmpeg("r-writer", "dnxhd", "1238", "25", (1, 1))[1])
+    pair("descriptor property", hd, ffmpeg("r-writer", "dnxhd", "1238", "25", (1, 1))[1])
     pair("runs past the end", master, fix, "-at", 20)
     pair("", ffmpeg("r-rgb", "dnxhr", "444", "24")[0], ffmpeg("r-act", "dnxhr", "444a", "24")[1])
     # RGB and YCbCr 4:4:4 can carry the same labels. Only the macroblock flags differ.
@@ -1059,7 +1285,7 @@ def refusals():
     pair("row 30. The pictures must all be RGB", ycc, clear_transform(ycc_fix, WORK / "r-odd.mxf", lambda unit, row: row == 30))
     pair("", bmx("r-full", "dnxhd", "1253", "25")[0], bmx("r-thin", "dnxhd", "1259", "25")[1])
     pair("", WORK / "r-thin-master.mxf", bmx("r-tall", "dnxhd", "1237", "25")[1])
-    # Thin rasters are proven only in MXF and stay refused in QuickTime.
+    # This CID 1259 thin raster is proven only in MXF. It stays refused in QuickTime.
     source, options = picture_input("dnxhd", "1259", "25", False)
     ok("ffmpeg", "-nostdin", "-v", "error", *source, "-frames:v", MASTER, *options, WORK / "m-thin.mov")
     shutil.copyfile(WORK / "m-thin.mov", WORK / "m-thin-fix.mov")
@@ -1077,21 +1303,10 @@ def refusals():
         relabelled[-1].write_bytes(data)
     pair("", *relabelled)
     # A stored peak envelope would be wrong after a sound repair. A picture repair keeps it.
-    enveloped = []
-    for path in (master, fix):
-        data = bytearray(path.read_bytes())
-        for item in klvs(bytes(data)):
-            if item.key[8:14] == bytes.fromhex("0d0102010105"):  # the primer
-                at = data.index(bytes.fromhex("3d09"), item.value, item.end)
-                data[at:at + 18] = bytes.fromhex("3d29060e2b34010101080402030105000000")
-            if item.key[4:7] == b"\x02\x53\x01" and item.key[14] == 0x48:
-                at = data.index(bytes.fromhex("3d090004"), item.value, item.end)
-                data[at:at + 2] = bytes.fromhex("3d29")
-        enveloped.append(WORK / f"peak-{path.name}")
-        enveloped[-1].write_bytes(data)
+    peaked = [enveloped(path) for path in (master, fix)]
     donor = wave("r-peak.wav", 1, "25", 2)
-    print("PASS refused:", refused("peak level envelope", "audio", "-i", enveloped[0], "-audio", donor, "-map-a", "1.1=1.1", "-at-sample", 0, output, output=output))
-    repair("r-peak-nobmx", *enveloped)
+    print("PASS refused:", refused("peak level envelope", "audio", "-i", peaked[0], "-audio", donor, "-map-a", "1.1=1.1", "-at-sample", 0, output, output=output))
+    repair("r-peak-nobmx", *peaked)
     single, single_fix = bmx("r-single", "dnxhd", "1238", "25", (1,), ("--single-pass",))
     pair("open or incomplete partition", single, single_fix)
     data = master.read_bytes()
@@ -1103,6 +1318,168 @@ def refusals():
     refused("", "audio", "-i", master, "-audio", wave("r.wav", 1, "25", 2), "-map-a", "3.1=1.1", "-at-sample", 0, output, output=output)
     refused("", "audio", "-i", master, "-audio", wave("r.wav", 1, "25", 2), "-map-a", "1.1=1.1", "-at-sample", 45000, output, output=output)
     print("PASS refusals")
+
+
+# Fix lists -----------------------------------------------------------------------------------
+
+PICTURE = bytes.fromhex("0d01030115")
+
+
+def picture_values(path):
+    """Every stored picture, in order. A clip of equal pictures is cut into its frames."""
+    data = path.read_bytes()
+    values = [data[item.value:item.end] for item in klvs(data) if item.key[8:13] == PICTURE or item.key[8:13] == bytes.fromhex("0e04030115")]
+    if len(values) > 1:
+        return values
+    count = int(json.loads(ok("ffprobe", "-v", "error", "-select_streams", "v", "-show_streams", "-of", "json", path))["streams"][0]["duration_ts"])
+    assert len(values[0]) % count == 0
+    step = len(values[0]) // count
+    return [values[0][i * step:][:step] for i in range(count)]
+
+
+def check_list(name, master, edits, full=True):
+    """Run a fix list through every route and compare the result with one built here from the files alone."""
+    fixes, plan, output = WORK / f"{name}-fixes.json", WORK / f"{name}-many.json", WORK / f"{name}-output.mxf"
+    before, pictures = packets(master), picture_values(master)
+    expected = list(pictures)
+    sounded = WORK / f"{name}-sounded.mxf"
+    shutil.copyfile(master, sounded)
+    for edit in edits:
+        if edit["kind"] == "picture":
+            source, length = picture_values(edit["donor"]), edit["end"] - edit["first"]
+            expected[edit["first"]:edit["end"]] = source[edit["donor_first"]:][:length]
+            continue
+        target, source = edit["map"].split("=")
+        (track, channel), (_, donor_channel) = ([int(n) - 1 for n in end.split(".")] for end in (target, source))
+        width, channels, donor_channels = edit["layout"]
+        words = wave_data(edit["donor"])[edit["donor_first"] * width * donor_channels:]
+        sounded.write_bytes(patched(sounded, width, channels, track, [(channel, donor_channel)], edit["at_sample"], words, donor_channels, edit["samples"]))
+    fixes.write_text(json.dumps([{key: str(value) if key == "donor" else value for key, value in edit.items() if key != "layout"} for edit in edits]))
+    preview = json.loads(ok(CLI, "--json", "splice-many", "--dry-run", master, fixes, output))["result"]
+    assert not output.exists() and preview["dry_run"]
+    ok(CLI, "splice-many", *(["--full-decode"] if full else []), master, fixes, output)
+    made = output.read_bytes()
+    assert preview["output_bytes"] == len(made)
+    assert picture_values(output) == expected, name
+    spans = lambda path: [[path.read_bytes()[a:b] for a, b in track] for track in sound_values(path.read_bytes())]
+    assert spans(output) == spans(sounded), name
+    strip = lambda path: [item for item in outside_pictures(path) if item[0][8:13] != bytes.fromhex("0d01030116")]
+    assert strip(output) == strip(master), name
+    after = packets(output)
+    video, sounds = picture_stream(master), packets(sounded)
+    assert before.keys() == after.keys()
+    for stream in before:
+        if stream != video:
+            assert after[stream] == sounds[stream], (name, stream)
+    assert [p[:2] for p in after[video]] == [p[:2] for p in before[video]]
+    if BMX:
+        a, b = analysed(master), analysed(output)
+        assert [x[:2] for x in a] == [y[:2] for y in b], (name, a, b)
+    output.unlink()
+    plan.write_bytes(ok(CLI, "plan-many", master, fixes))
+    ok(CLI, "apply", plan, output)
+    assert output.read_bytes() == made
+    result = json.loads(ok(CLI, "--json", "verify", plan, output))["result"]
+    assert result["mxf_retained_bytes_verified"] and result["media_verified"] and "mov_metadata_verified" not in result, result
+    sounded.unlink()
+    print("PASS", name, f"{len(edits)} fixes", f"length {len(made) - master.stat().st_size:+d}", flush=True)
+    return plan, output
+
+
+def picture_fix(donor, first, end, donor_first):
+    return {"kind": "picture", "donor": donor, "first": first, "end": end, "donor_first": donor_first}
+
+
+def sound_fix(donor, at, samples, mapping, layout, donor_first=0):
+    return {"kind": "audio", "donor": donor, "at_sample": at, "donor_first": donor_first, "samples": samples, "map": mapping, "layout": layout}
+
+
+def many():
+    mono, pair = wave("m-mono.wav", 1, "25", 4, seed=71), wave("m-pair.wav", 2, "25", 4, seed=72)
+    caught = 0
+    for name, make, args, width in (
+            ("m-prores-kag", bmx, ("prores", "hq", "25", (1, 1), ("--part", "5", "--kag-size-512", "--body-part"), "01:00:00:00", (("anc", 512),)), 1),
+            ("m-hd", bmx, ("dnxhd", "1237", "30000/1001", (1, 1), ("--part", "5", "--repeat-index")), 1),
+            ("m-ffmpeg", ffmpeg, ("prores", "422", "25", (2, 2)), 2)):
+        master, fix = make(name, *args)
+        # The master's own pictures in another order: sizes trade places, so the total can stay the same while everything between moves.
+        twin = WORK / f"{name}-twin.mxf"
+        shutil.copyfile(master, twin)
+        plan, output = check_list(name, master, [
+            picture_fix(fix, 9, 12, 2), picture_fix(fix, 0, 2, 0), picture_fix(fix, 12, 13, 6), picture_fix(twin, 23, 24, 3),
+            # Two that touch, one on another track and channel over the same time, all across several stored sound items.
+            sound_fix(mono, 10001, 3000, "1.1=1.1", (3, width, 1)), sound_fix(mono, 13001, 500, "1.1=1.1", (3, width, 1), 9),
+            sound_fix(pair, 11000, 5000, f"2.{width}=1.2", (3, width, 2), 100), sound_fix(mono, 0, 1, "2.1=1.1", (3, width, 1))])
+        good = output.read_bytes()
+        items = list(klvs(good))
+        rng, bad = random.Random(17), WORK / f"{name}-bad.mxf"
+        chosen = [item for item in items if item.key[8:13] in (PICTURE, bytes.fromhex("0d01030116"))]
+        places = [rng.randrange(item.value, item.end) for item in rng.sample(chosen, 24)]
+        places += [rng.randrange(item.value - 20, item.end) for item in rng.sample(items[1:], 24) if item.end > item.value]
+        for at in places:
+            data = bytearray(good)
+            data[at] ^= 1 << rng.randrange(8)
+            bad.write_bytes(data)
+            assert run(CLI, "verify", plan, bad).returncode > 0, (name, at)
+            caught += 1
+        for path in (output, bad):
+            path.unlink()
+        _, output = check_list(f"{name}-trade", master, [picture_fix(twin, 4, 5, 15), picture_fix(twin, 15, 16, 4)])
+        assert output.stat().st_size == master.stat().st_size
+        output.unlink()
+        # Every picture stays where it was, and only the sound after the last one moves.
+        _, output = check_list(f"{name}-tail", master, [picture_fix(fix, 23, 24, 6), sound_fix(mono, 0, 9, "1.1=1.1", (3, width, 1))])
+        output.unlink()
+        last = sum(b - a for a, b in sound_values(master.read_bytes())[1]) // (3 * width)
+        _, output = check_list(f"{name}-sound", master, [sound_fix(mono, 0, 7680, "1.1=1.1", (3, width, 1)), sound_fix(mono, last - 6080, 6080, "2.1=1.1", (3, width, 1))])
+        assert output.stat().st_size == master.stat().st_size
+        output.unlink()
+    print(f"PASS {caught} forged fix-list outputs refused")
+    # Sound beside an OP-Atom picture stays as it is and has to be there.
+    master, fix = bmx("m-atom", "dnxhd", "1237", "25", (1, 1), (), "01:00:00:00", (), "avid")
+    stems = sorted(WORK.glob("m-atom-master_a*.mxf"))
+    kept = [stem.read_bytes() for stem in stems]
+    plan, output = check_list("m-atom", master, [picture_fix(fix, 3, 5, 0), picture_fix(fix, 20, 24, 4)])
+    files = json.loads(plan.read_bytes())["linked_files"]
+    assert [(f["name"], f["sha256"]) for f in files] == [(stem.name, hashlib.sha256(data).hexdigest()) for stem, data in zip(stems, kept)], files
+    output.unlink()
+    assert [stem.read_bytes() for stem in stems] == kept
+    changed = bytearray(kept[1])
+    changed[-5000] ^= 1
+    stems[1].write_bytes(changed)
+    refused("", "apply", plan, output, output=output)
+    stems[1].unlink()
+    refused("missing", "plan-many", master, WORK / "m-atom-fixes.json", output=output)
+    print("PASS linked sound is listed, checked and unchanged")
+    fixes = WORK / "m-refused.json"
+    master, fix = WORK / "m-prores-kag-master.mxf", WORK / "m-prores-kag-fix.mxf"
+
+    def listed(why, *edits):
+        fixes.write_text(json.dumps([{key: str(value) if key == "donor" else value for key, value in edit.items() if key != "layout"} for edit in edits]))
+        print("PASS refused:", refused(why, "splice-many", master, fixes, output, output=output), flush=True)
+
+    listed("Picture fixes overlap", picture_fix(fix, 3, 5, 0), picture_fix(fix, 4, 6, 0))
+    listed("Audio fixes overlap", sound_fix(mono, 0, 100, "1.1=1.1", None), sound_fix(mono, 99, 5, "1.1=1.1", None))
+    listed("Fix 2", picture_fix(fix, 3, 5, 0), picture_fix(WORK / "m-hd-fix.mxf", 6, 7, 0))
+    listed("Fix 2", picture_fix(fix, 3, 5, 0), picture_fix(fix, 20, 25, 0))
+    listed("Fix 1", sound_fix(mono, 46079, 2, "1.1=1.1", None), picture_fix(fix, 3, 5, 0))
+    master = enveloped(master)
+    listed("peak level envelope", picture_fix(enveloped(fix), 3, 5, 0), sound_fix(mono, 0, 100, "1.1=1.1", None))
+
+
+def enveloped(path):
+    """A copy that claims to store a peak envelope. A sound repair would make a real one wrong. A picture repair keeps it."""
+    data = bytearray(path.read_bytes())
+    for item in klvs(bytes(data)):
+        if item.key[8:14] == bytes.fromhex("0d0102010105"):  # the primer
+            at = data.index(bytes.fromhex("3d09"), item.value, item.end)
+            data[at:at + 18] = bytes.fromhex("3d29060e2b34010101080402030105000000")
+        if item.key[4:7] == b"\x02\x53\x01" and item.key[14] == 0x48:
+            at = data.index(bytes.fromhex("3d090004"), item.value, item.end)
+            data[at:at + 2] = bytes.fromhex("3d29")
+    target = WORK / f"peak-{path.name}"
+    target.write_bytes(data)
+    return target
 
 
 # Forged outputs ------------------------------------------------------------------------------
@@ -1207,7 +1584,7 @@ def main():
         results = [attempt(*layout) for layout in LAYOUTS[GROUP]]
         print(f"{sum(results)} of {len(results)} layouts passed in {GROUP}")
         sys.exit(0 if all(results) else 1)
-    {"sound": sound, "real": real, "atom": atom, "linked": linked, "moved": moved, "refusals": refusals, "forged": forged, "commands": commands}[GROUP]()
+    {"sound": sound, "real": real, "atom": atom, "linked": linked, "busy": busy, "moved": moved, "refusals": refusals, "forged": forged, "many": many, "commands": commands}[GROUP]()
 
 
 if __name__ == "__main__":

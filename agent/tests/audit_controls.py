@@ -206,6 +206,24 @@ class AuditControls(unittest.TestCase):
             invoke(self.workflow, "inspect", {"input": media.name})
         self.assertGreater(native.call_args.kwargs.get("timeout", 600), 600)
 
+    def test_dependent_picture_plan_terms(self):
+        avc = {"container": "MP4", "sample_entry": "avc1", "codec": "H.264", "bit_depth": 8, "chroma": "4:2:0", "alpha": False}
+        hevc = avc | {"sample_entry": "hvc1", "codec": "H.265", "bit_depth": 12, "chroma": "4:4:4"}
+        dnx = {"container": "QuickTime MOV", "sample_entry": "AVdh", "codec": "DNxHR HQ", "cid": 1272, "bit_depth": 8}
+
+        def accepted(picture, **changes):
+            return valid_plan_format({"version": 3, "identity_policy": "preserve_master", "picture": picture, **changes})
+
+        for picture in (avc, hevc, avc | {"container": "QuickTime MOV", "bit_depth": 10}, hevc | {"sample_entry": "hev1"}, dnx):
+            self.assertTrue(accepted(picture), picture)
+        for picture in (avc | {"codec": "H.265"}, avc | {"bit_depth": 12}, hevc | {"bit_depth": 16}, avc | {"bit_depth": True},
+                        avc | {"chroma": "4:1:1"}, avc | {"alpha": True}, avc | {"cid": 1272}, avc | {"container_bit_depth": 10},
+                        avc | {"container": "MXF OP1a"}, avc | {"container": "Fragmented MP4"}, avc | {"sample_entry": "avc3"},
+                        avc | {"sample_entry": "av01"}, dnx | {"container": "MP4"}):
+            self.assertFalse(accepted(picture), picture)
+        for changes in ({"version": 5}, {"version": 4}, {"identity_policy": "new"}):
+            self.assertFalse(accepted(avc, **changes), changes)
+
     def test_mxf_plan_terms(self):
         dnx = {"container": "MXF OP1a", "wrapping": "frame", "codec": "DNxHR HQ", "cid": 1272, "bit_depth": 8}
         prores = {"container": "MXF OP1a", "wrapping": "frame", "codec": "ProRes 422 HQ"}
@@ -222,6 +240,17 @@ class AuditControls(unittest.TestCase):
             self.assertFalse(accepted(picture), picture)
         for changes in ({"version": 3}, {"version": 4}, {"version": 6}, {"version": None}, {"identity_policy": "new"}, {"picture_repair_support": "qualified"}):
             self.assertFalse(accepted(dnx, **changes), changes)
+
+        xdcam = {"container": "MXF OP1a", "wrapping": "frame", "codec": "MPEG-2", "bit_depth": 8, "chroma": "4:2:2", "alpha": False}
+        jpeg = xdcam | {"codec": "JPEG 2000", "bit_depth": 12}
+        avci = xdcam | {"codec": "AVC-Intra 100", "bit_depth": 10}
+        for picture in (xdcam, xdcam | {"chroma": "4:2:0"}, avci, avci | {"codec": "AVC-Intra 200"}, avci | {"codec": "AVC-Intra 50", "chroma": "4:2:0"},
+                        jpeg, jpeg | {"chroma": "RGB 4:4:4", "bit_depth": 16}):
+            self.assertTrue(accepted(picture), picture)
+        for picture in (jpeg | {"bit_depth": 9}, jpeg | {"chroma": "RGB"}, jpeg | {"container": "MXF OP-Atom", "wrapping": "clip"}, avci | {"codec": "AVC-Intra"}, avci | {"bit_depth": 8}, avci | {"codec": "AVC-Intra 50"}, avci | {"chroma": "4:2:0"}, xdcam | {"bit_depth": 10}, xdcam | {"bit_depth": True}, xdcam | {"chroma": "4:4:4"}, xdcam | {"chroma": ["4:2:2"]},
+                        xdcam | {"alpha": True}, xdcam | {"cid": 1272}, xdcam | {"sample_entry": "avc1"},
+                        xdcam | {"container": "MXF OP-Atom", "wrapping": "clip"}):
+            self.assertFalse(accepted(picture), picture)
 
         sound = {"name": "clip_A01.mxf", "track": 1, "bytes": 9, "sha256": "0" * 64}
         atom = dnx | {"container": "MXF OP-Atom", "wrapping": "clip"}
@@ -444,6 +473,7 @@ class AuditControls(unittest.TestCase):
             ["--in", "0", "--out", "1", "-i", "master.mov", "-patch", "fix.mov", "fixed.mov"],
             ["--at", "0", "-i", "master.mov", "-patch", "fix.mov", "fixed.mov"],
             ["--json", "--full-decode", "-i", "master.mov", "-patch", "fix.mov", "fixed.mov"],
+            ["--picture-check", "ffmpeg", "-i", "master.mov", "-patch", "fix.mov", "fixed.mov"],
             ["--map", "A1.L=A1.L", "-i", "master.mov", "-audio", "fix.wav", "-at", "0", "fixed.mov"],
             ["batch", "jobs.json"],
         ]

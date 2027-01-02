@@ -331,7 +331,7 @@ def print_deny_rules(workflow, clients):
         script_end = command.index(str(ENTRY)) + 1
         prefixes += [[*command[:script_end], "--json", *command[script_end:], operation] for operation in operations]
         global_flags = ["--json", "--progress", "--verbose"]
-        codex_write_tokens = (*native_write_tokens, "--full-decode", "--at", "--map",
+        codex_write_tokens = (*native_write_tokens, "--full-decode", "--picture-check", "--at", "--map",
                               "--fade", "-xfade-samples", "--track", "--in", "--record-in", "--mark-in",
                               "--out", "--record-out", "--mark-out", "--duration", "--dur",
                               "--source-in", "--donor-in")
@@ -499,7 +499,7 @@ def desktop_manifest(version):
     settings = ["--root", "${user_config.workspace}", "--hotsplice=${user_config.hotsplice}", "serve"]
     return {
         "manifest_version": "0.3", "name": "hotsplice", "display_name": "Hot/Splice", "version": version,
-        "description": "Replace shots in a finished MOV or MXF master without exporting it again.",
+        "description": "Replace shots in a finished MOV, MP4 or MXF master without exporting it again.",
         "long_description": "Ask Claude to check a fix against your master and plan the edit. You approve each plan by typing "
                             "a confirmation in your own terminal. Hot/Splice then writes a new movie and leaves your master as it was.\n\n"
                             "Install Hot/Splice and Python 3.11 or later before you turn this on.",

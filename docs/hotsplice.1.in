@@ -65,7 +65,7 @@ Replace pictures. The name can be left out before \-i.
 Replace PCM sound. The name can be left out before \-i.
 .TP
 \fBsplice\-many\fR
-Make 2 to 32 fixes from a list and write one new MOV master.
+Make 2 to 32 fixes from a list and write one new master.
 .TP
 \fBdescribe\fR, \fBdesc\fR
 Show a movie's format, timecode, camera details and tracks.
@@ -83,7 +83,7 @@ Find the frame for a timecode.
 Print a picture plan to save and read before writing.
 .TP
 \fBplan\-many\fR
-Print one plan for 2 to 32 fixes to a MOV master.
+Print one plan for 2 to 32 fixes to one master.
 .TP
 \fBapply\fR
 Write and check a new movie from a saved plan.
@@ -105,8 +105,7 @@ It never replaces a file. Put ./ in front of a file name that starts with a dash
 Run it without arguments in a terminal to choose the master and fix, preview the change, and confirm the new output.
 Use a compatible donor and a fresh output name.
 Masters are QuickTime MOV files with ProRes, DNxHD, DNxHR or CineForm picture,
-or MXF files with ProRes, DNxHD or DNxHR picture.
-An MXF master takes one fix at a time. CineForm masters accept picture fixes only.
+or MXF files with ProRes, DNxHD, DNxHR, XDCAM, AVC\-Intra or JPEG 2000 picture.
 Frame positions start at zero.
 If the donor and master have the same picture count, direct picture replacement defaults to frame zero.
 For absolute timecode, use a label covered by the master's linked picture clock.
@@ -193,6 +192,9 @@ Keep a picture fix whose levels look wrong. Works with splice, splice\-many and 
 .TP
 .B \-\-full\-decode
 Decode every picture during verification. By default, decode the patch and adjacent pictures.
+.TP
+.B \-\-picture\-check DECODER
+For H.264, H.265, XDCAM, AVC\-Intra and JPEG 2000, compare every picture with a decoder on this computer. Use apple on a Mac, ffmpeg for the program on your PATH, or the full path to an FFmpeg program. Works with splice, splice\-many, apply, verify and batch.
 .TP
 .B \-\-json
 Write a structured result to standard output and progress events to standard error.

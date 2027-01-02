@@ -2,7 +2,7 @@
 
 The picture examples start with a finished MOV master in a [supported format](FORMATS.md). Export each fix with the master's picture settings and the same number of frames as the section you're replacing. A picture-only export is enough. Choose a new output name.
 
-The same commands work on an [MXF master](MXF.md), one fix at a time.
+The same commands work on an [MXF master](MXF.md).
 
 Each repair below writes a new movie and leaves `master.mov` alone. For a picture fix, the compressed pictures outside the fix come from the master, along with its sound, timecode and other supported tracks. The numbers below are examples. The first picture is frame 0.
 

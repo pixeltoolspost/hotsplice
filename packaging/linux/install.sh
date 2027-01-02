@@ -19,7 +19,7 @@ mkdir -p "$prefix/bin" "$prefix/share"
 prefix=$(CDPATH='' cd -- "$prefix" && pwd)
 install_dir="$prefix/share/hotsplice"
 if [ -e "$install_dir" ] || [ -L "$install_dir" ]; then
-    echo "Uninstall the previous copy using '$install_dir/uninstall.sh' first." >&2
+    echo "Hot/Splice already exists at '$install_dir'. Follow the 0.11.0 upgrade steps in the included README. Do not run an older installer or uninstaller." >&2
     exit 1
 fi
 for utility in hotsplice hotsplice-agent; do

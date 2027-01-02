@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "internal.hpp"
 #include "engine.hpp"
+#include "codecs/h26x.hpp"
 #include "codecs/vc3.hpp"
 #include <numeric>
 #include <algorithm>
@@ -8,7 +9,12 @@
 #include <sstream>
 
 namespace patch {
+std::string container_name(const Track& video) {
+    return !video.wrapper.empty() ? std::string(video.wrapper) : video.mp4 ? "MP4" : "QuickTime MOV";
+}
+
 std::string picture_profile(const Track& video) {
+    if (video.coded) return std::string(video.coded->syntax.name);
     if (video.picture.is_dnx()) return std::string(vc3::profile(video.picture));
     if (video.picture.is_cineform()) return "CineForm";
     const std::pair<std::string_view,std::string_view> profiles[]{
@@ -89,6 +95,29 @@ void add_color(Settings& all,const Track& video) {
     hdr("gama","gamma setting",extension(video,"gama") ? decimal(u32(extension(video,"gama")->data,0)/65536.0) : "");
 }
 
+std::string h264_profile(unsigned profile) {
+    switch (profile) {
+    case 66: return "Baseline";
+    case 77: return "Main";
+    case 88: return "Extended";
+    case 100: return "High";
+    case 110: return "High 10";
+    case 122: return "High 4:2:2";
+    case 244: return "High 4:4:4";
+    default: return "CAVLC 4:4:4 Intra";
+    }
+}
+
+std::string hevc_profile(unsigned profile) {
+    switch (profile) {
+    case 1: return "Main";
+    case 2: return "Main 10";
+    case 3: return "Main Still Picture";
+    case 4: return "Range Extensions";
+    default: return "H.265 profile "+std::to_string(profile);
+    }
+}
+
 Settings settings(const Movie& movie) {
     const auto& video=movie.tracks[Video];
     const auto& picture=video.picture;
@@ -96,7 +125,7 @@ Settings settings(const Movie& movie) {
     const auto add=[&](std::string id,std::string value,std::string step) {
         all.push_back({std::move(id),std::move(value),std::move(step)});
     };
-    const std::string container=video.wrapper.empty() ? "QuickTime MOV" : std::string(video.wrapper);
+    const auto container=container_name(video);
     add("container",container,"Set the file format to "+container+".");
     const auto codec=picture_profile(video);
     add("codec",codec,"Set the codec to "+codec+".");
@@ -127,11 +156,44 @@ Settings settings(const Movie& movie) {
     add("scan",scan,"Set the scan to "+scan+".");
     if (picture.depth) add("depth",std::to_string(picture.depth)+"-bit","Set the bit depth to "+std::to_string(picture.depth)+"-bit.");
     // Both DNx models say 4:4:4, so name the one to export.
-    const std::string sampling=picture.is_rgb() ? "RGB 4:4:4" : !picture.is_444() ? "4:2:2" : picture.is_dnx() ? "YCbCr 4:4:4" : "4:4:4";
+    const std::string sampling=picture.is_rgb() ? "RGB 4:4:4" : picture.chroma==PictureChroma::Yuv420 ? "4:2:0" : !picture.is_444() ? "4:2:2" : picture.is_dnx() ? "YCbCr 4:4:4" : "4:4:4";
     add("sampling",sampling,"Export "+sampling+" pictures.");
     const bool alpha=picture.alpha_mode!=0 || video.alpha_mode!=0;
     add("alpha",alpha ? "an alpha channel" : "no alpha channel",alpha ? "Turn on Export Alpha." : "Turn off Export Alpha.");
     add_color(all,video);
+    if (video.coded) {
+        const auto& syntax=video.coded->syntax;
+        if (picture.codec==PictureCodec::Mpeg2) {
+            const auto profile=picture.chroma==PictureChroma::Yuv422 ? "4:2:2" : syntax.profile==4 ? "Main" : "MPEG-2 profile "+std::to_string(syntax.profile);
+            const auto level=syntax.level==4 ? "High" : syntax.level==6 ? "High 1440" : std::to_string(syntax.level);
+            const auto speed=decimal(double(video.coded->bits_per_second)/1000000)+" Mb/s";
+            add("profile",profile+" profile","Set the profile to "+profile+".");
+            add("level",level+" level","Set the level to "+level+".");
+            add("bit rate",speed,"Set the bit rate to "+speed+".");
+            const auto buffer=std::to_string(video.coded->buffer_bits/8192)+" KB buffer";
+            add("buffer",buffer,"Match the master's buffer size (VBV), "+buffer+".");
+            return all;
+        }
+        if (picture.codec==PictureCodec::Jpeg2000) {
+            add("wavelet",syntax.reversible ? "lossless coding (5/3 wavelet)" : "lossy coding (9/7 wavelet)",
+                syntax.reversible ? "Set the JPEG 2000 compression to lossless." : "Set the JPEG 2000 compression to lossy.");
+            return all;
+        }
+        const bool h264=video.picture.codec!=PictureCodec::H265;
+        const auto profile=h264 ? h264_profile(syntax.profile) : hevc_profile(syntax.profile);
+        const auto level=h264 ? decimal(syntax.level/10.0) : decimal(syntax.level/30.0)+(syntax.high_tier ? " High tier" : "");
+        add("profile",profile+" profile","Set the profile to "+profile+".");
+        add("level","level "+level,"Match the master's level, "+level+".");
+        add("references",std::to_string(syntax.references)+(syntax.references==1 ? " reference frame" : " reference frames"),
+            "Match the master's reference frame count, "+std::to_string(syntax.references)+".");
+        if (!h264) {
+            add("reordering",std::to_string(syntax.reordered)+(syntax.reordered==1 ? " reordered picture" : " reordered pictures"),
+                "Match the master's B-frame setting.");
+            return all;
+        }
+        const std::string entropy=syntax.cabac ? "CABAC" : "CAVLC";
+        add("entropy",entropy+" entropy coding","Set the entropy mode to "+entropy+".");
+    }
     return all;
 }
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "codecs/h26x.hpp"
 #include "levels.hpp"
 #include "engine.hpp"
 #include <algorithm>
@@ -129,90 +130,96 @@ Verdict compare(const PictureSample& master,const PictureSample& fix,const Pictu
     return Verdict::Same;
 }
 
-std::string levels(const std::vector<PictureSample>& samples) {
-    double black=0,white=0,average=0,count=0;
-    for (const auto& sample:samples) {
-        if (sample.grid[0].empty()) continue;
+struct LevelStats {
+    double black=0,white=0,average=0,outside=0;
+    uint64_t count=0;
+
+    void add(const PictureSample& sample) {
+        outside=std::max(outside,sample.outside);
+        if (sample.grid[0].empty()) return;
         ++count;
         black+=sample.black;
         white+=sample.white;
         average+=mean(sample.grid[0]);
     }
-    if (!count) return "unreadable pictures";
-    return "darkest parts "+std::to_string(std::lround(black/count))+", brightest "+
-           std::to_string(std::lround(white/count))+", average "+std::to_string(std::lround(average/count));
-}
+
+    std::string summary() const {
+        if (!count) return "unreadable pictures";
+        return "darkest parts "+std::to_string(std::lround(black/count))+", brightest "+
+               std::to_string(std::lround(white/count))+", average "+std::to_string(std::lround(average/count));
+    }
+};
 
 struct EditFinding { Verdict verdict; std::string warning,note; };
 
-EditFinding compare_edit(const Movie& master,const PictureEdit& edit,size_t samples,const Callbacks& callbacks) {
+EditFinding compare_edit(const Movie& master,const PictureEdit& edit,uint64_t samples,const Callbacks& callbacks) {
     const auto count=edit.stored.end-edit.stored.first;
-    samples=size_t(std::min<uint64_t>(samples,count));
-    std::vector<uint64_t> before,after;
-    for (size_t i=0;i<samples;++i) {
-        const auto offset=samples==1 ? 0 : i*(count-1)/(samples-1);
-        before.push_back(edit.stored.first+offset);
-        after.push_back(edit.stored.donor_first+offset);
-    }
-    // The replaced pictures may be the ones that are wrong. The pictures on either side show what belongs there.
     const auto& picture=master.tracks[Video];
-    std::vector<size_t> sides;
-    if (edit.stored.first>picture.first_visible_sample()) {
-        before.push_back(edit.stored.first-1);
-        sides.push_back(0);
-    }
-    if (edit.stored.end<picture.samples) {
-        before.push_back(edit.stored.end);
-        sides.push_back(samples-1);
-    }
-    const auto original=sample_pictures(master,before,callbacks),fix=sample_pictures(*edit.donor,after,callbacks);
+    const auto& donor=edit.donor->tracks[Video];
+    PictureSampler original_reader(master),fix_reader(*edit.donor);
 
-    // A damaged master picture is a good reason for a fix. A damaged fix isn't.
-    for (size_t i=0;i<samples;++i)
-        if (fix[i].grid[0].empty())
-            throw Failure(HOTSPLICE_INPUT_REJECTED,("Hot/Splice can't decode frame "+std::to_string(after[i]-edit.donor->tracks[Video].first_visible_sample())+
-                                                    " of the fix. Export the fix again.").c_str());
-    const auto damaged=std::count_if(original.begin(),original.begin()+long(samples),[](const auto& picture) { return picture.grid[0].empty(); });
+    // The replaced pictures may be wrong. Use matching pictures at the cuts as a reference.
+    std::vector<std::pair<Verdict,PictureSample>> sides;
+    LevelStats adjacent;
+    const auto edge=[&](uint64_t frame,uint64_t fix_frame) {
+        auto original=original_reader.sample(frame,callbacks);
+        auto fix=fix_reader.sample(fix_frame,callbacks);
+        adjacent.add(original);
+        sides.emplace_back(compare(original,fix,picture.picture),std::move(fix));
+    };
+    if (edit.stored.first>picture.first_visible_sample())
+        edge(edit.stored.first-1,edit.stored.donor_first);
+    if (edit.stored.end<picture.samples)
+        edge(edit.stored.end,edit.stored.donor_first+count-1);
 
-    size_t compared=0,expanded=0,squeezed=0,offset=0;
+    uint64_t compared=0,expanded=0,squeezed=0,offset=0;
     const auto tally=[&](Verdict verdict) {
         compared+=verdict!=Verdict::Different;
         expanded+=verdict==Verdict::Expanded;
         squeezed+=verdict==Verdict::Squeezed;
         offset+=verdict==Verdict::Offset;
     };
-    std::vector<size_t> flagged;
-    for (size_t i=0;i<samples;++i) {
-        const auto verdict=compare(original[i],fix[i],picture.picture);
+    uint64_t flagged=0;
+    std::string examples;
+    bool consistent=true;
+    LevelStats replaced,fix_levels;
+    for (uint64_t i=0;i<samples;++i) {
+        const auto step=samples==count ? i : samples==1 ? 0 : i*(count-1)/(samples-1);
+        const auto before=edit.stored.first+step,after=edit.stored.donor_first+step;
+        const auto original=original_reader.sample(before,callbacks),fix=fix_reader.sample(after,callbacks);
+        if (fix.grid[0].empty())
+            throw Failure(HOTSPLICE_INPUT_REJECTED,("Hot/Splice can't decode frame "+std::to_string(after-donor.first_visible_sample())+
+                                                    " of the fix. Export the fix again.").c_str());
+        replaced.add(original);
+        fix_levels.add(fix);
+        const auto verdict=compare(original,fix,picture.picture);
         tally(verdict);
-        if (verdict!=Verdict::Same && verdict!=Verdict::Different) flagged.push_back(i);
+        if (verdict==Verdict::Same || verdict==Verdict::Different) continue;
+        if (++flagged<=4)
+            examples+=" Donor frame "+std::to_string(after-donor.first_visible_sample())+
+                      " at master frame "+std::to_string(before-picture.first_visible_sample())+".";
+        // A matching cut can explain a difference when the fix keeps those levels through the edit.
+        if (consistent)
+            consistent=std::any_of(sides.begin(),sides.end(),[&](const auto& side) {
+                return side.first==Verdict::Same && compare(side.second,fix,picture.picture)==Verdict::Same;
+            });
     }
-    size_t side_same=0,side_wrong=0;
-    std::vector<Verdict> beside;
-    for (size_t i=0;i<sides.size();++i) {
-        const auto verdict=compare(original[samples+i],fix[sides[i]],picture.picture);
-        beside.push_back(verdict);
-        side_same+=verdict==Verdict::Same;
-        side_wrong+=verdict!=Verdict::Same && verdict!=Verdict::Different;
-    }
-    if (!compared) for (const auto verdict:beside) tally(verdict);
-    // When none of the replaced pictures can be decoded, describe the ones beside them.
-    const auto first=original.begin()+long(damaged==long(samples) ? samples : 0);
-    const std::vector<PictureSample> replaced(first,damaged==long(samples) ? original.end() : original.begin()+long(samples));
+    const auto side_same=std::any_of(sides.begin(),sides.end(),[](const auto& side) { return side.first==Verdict::Same; });
+    const auto side_wrong=std::any_of(sides.begin(),sides.end(),[](const auto& side) {
+        return side.first!=Verdict::Same && side.first!=Verdict::Different;
+    });
+    if (!compared) for (const auto& side:sides) tally(side.first);
     const auto describe=[&](const std::string& problem,const std::string& step) {
-        return problem+"\nYour master: "+levels(replaced)+".\nYour fix: "+levels(fix)+". On this 10-bit scale, video black is 64 and white is 940.\nTo fix it: "+step;
+        const auto& reference=replaced.count ? replaced : adjacent;
+        const auto more=flagged>4 ? " "+std::to_string(flagged-4)+" more pictures differed." : "";
+        return problem+examples+more+"\nYour master: "+reference.summary()+".\nYour fix: "+fix_levels.summary()+
+               ". On this 10-bit scale, video black is 64 and white is 940.\nTo fix it: "+step;
     };
     const auto resolve=[](const std::string& levels) {
         return "Export the fix at "+levels+" data levels. In DaVinci Resolve, open the Deliver page, then Video and Advanced Settings, "
                "and set Data Levels to "+levels+". Then export the fix again.\nExport settings: "+match_guide;
     };
     if (expanded+squeezed || (offset && offset*2>=compared)) {
-        // Excuse a picture only when the fix keeps the same levels from there to an edge that matches the master.
-        const auto consistent=std::all_of(flagged.begin(),flagged.end(),[&](size_t i) {
-            for (size_t side=0;side<sides.size();++side)
-                if (beside[side]==Verdict::Same && compare(fix[sides[side]],fix[i],picture.picture)==Verdict::Same) return true;
-            return false;
-        });
         if (side_same && !side_wrong && consistent)
             return {Verdict::Same,{},"The fix changes the levels of the pictures it replaces and matches the pictures next to them."};
         const auto range=expanded+squeezed>0;
@@ -225,13 +232,8 @@ EditFinding compare_edit(const Movie& master,const PictureEdit& edit,size_t samp
         return {Verdict::Offset,describe("The fix is much lighter or darker than the pictures it replaces.",
             "Check the color space, gamma and data levels in the fix's export settings. Then export it again.\nExport settings: "+std::string(match_guide)),{}};
     }
-    if (compared) return {Verdict::Same,{},damaged ? "Some of the master pictures you're replacing can't be decoded. The levels were checked against the others." : ""};
-    const auto outside=[](const std::vector<PictureSample>& pictures) {
-        double most=0;
-        for (const auto& picture:pictures) most=std::max(most,picture.outside);
-        return most;
-    };
-    if (outside(original)<0.001 && outside(fix)>0.01)
+    if (compared) return {Verdict::Same,{},replaced.count<samples ? "Some of the master pictures you're replacing can't be decoded. The levels were checked against the others." : ""};
+    if (std::max(replaced.outside,adjacent.outside)<0.001 && fix_levels.outside>0.01)
         return {Verdict::Expanded,describe("The fix uses levels outside the video range and the master pictures here don't.",
             resolve("Video")),{}};
     return {Verdict::Different,{},"The fix and the master pictures here are too different to compare their levels. Check the brightness at both cuts."};
@@ -240,7 +242,16 @@ EditFinding compare_edit(const Movie& master,const PictureEdit& edit,size_t samp
 
 LevelsFinding compare_levels(const Movie& master,std::span<const PictureEdit> edits,const Callbacks& callbacks) {
     LevelsFinding result;
-    const auto samples=std::clamp<size_t>(96/std::max<size_t>(edits.size(),1),3,12);
+    for (const auto& edit:edits) result.total+=edit.stored.end-edit.stored.first;
+    if (master.tracks[Video].coded) {
+        if (!edits.empty()) {
+            result.note="Hot/Splice has no "+std::string(master.tracks[Video].coded->syntax.name)+" decoder, so it can't compare the levels. Check the brightness at both cuts.";
+            result.note_code="no_decoder";
+        }
+        return result;
+    }
+    constexpr uint64_t short_fix=100;
+    const auto sample_limit=std::clamp<size_t>(96/std::max<size_t>(edits.size(),1),3,12);
     const auto add=[&](std::string& all,const std::string& text,size_t index) {
         if (text.empty()) return;
         if (!all.empty()) all+='\n';
@@ -249,7 +260,11 @@ LevelsFinding compare_levels(const Movie& master,std::span<const PictureEdit> ed
     };
     for (size_t i=0;i<edits.size();++i) {
         callbacks.check();
-        const auto finding=compare_edit(master,edits[i],samples,callbacks);
+        const auto& edit=edits[i];
+        const auto count=edit.stored.end-edit.stored.first;
+        const auto samples=count<=short_fix || callbacks.request.flags&HOTSPLICE_ALL_LEVELS ? count : sample_limit;
+        const auto finding=compare_edit(master,edit,samples,callbacks);
+        result.checked+=samples;
         add(result.warning,finding.warning,i);
         add(result.note,finding.note,i);
     }

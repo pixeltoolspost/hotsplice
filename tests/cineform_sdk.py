@@ -5,11 +5,13 @@
 ENCODER is tests/cineform_sdk_encode.cpp linked with https://github.com/gopro/cineform-sdk. Resolve, Adobe and GoPro
 applications use the same encoder. The movie layouts below copy the boxes of files from those applications. The
 expected result comes from FFmpeg hashes and this file's own packets, never from Hot/Splice."""
+import json
 from pathlib import Path
 import random
 import struct
 import subprocess
 import sys
+import wave
 
 from dnx_mov import call, cli, display_hashes, native_hashes, probe
 
@@ -142,6 +144,46 @@ def stored(path, stream):
     return [(packet["pts"], packet["data_hash"]) for packet in probe(path, stream)["packets"]]
 
 
+def sound(path):
+    return call("ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-c", "copy", "-f", "s16le", "-")
+
+
+def repair_sound(name, master, fix, expected, native):
+    """New PCM on the right channel: alone, then in a list with the picture fix."""
+    first, count, donor_first = 1000, 3000, 50
+    words = random.Random(name + "-fix").randbytes((donor_first + count + 20) * 2)
+    patch, output, fixes = WORK / (name + "-fix.wav"), WORK / (name + "-sound.mov"), WORK / (name + "-fixes.json")
+    with wave.open(str(patch), "wb") as file:
+        file.setparams((1, 2, 48000, 0, "NONE", ""))
+        file.writeframes(words)
+    # The whole expected movie, built from the master and the words above.
+    made, sample = bytearray(master.read_bytes()), 0
+    for packet in probe(master, "a:0", stored=True)["packets"]:
+        for index in range(int(packet["size"]) // 4):
+            if first <= sample + index < first + count:
+                at, source = int(packet["pos"]) + index * 4 + 2, (donor_first + sample + index - first) * 2
+                made[at:at + 2] = words[source:source + 2]
+        sample += int(packet["size"]) // 4
+    assert sample > first + count and made != master.read_bytes(), name
+    for flags in ((), ("--full-decode",)):
+        cli(BINARY, "-i", master, "-audio", patch, "-map-a", "1.2=1.1", "-at-sample", first, "-from-sample", donor_first,
+            "-samples", count, *flags, output)
+        assert output.read_bytes() == made, name
+        repaired = sound(output)  # what the list has to give too
+        assert native_hashes(output) == native_hashes(master) and repaired != sound(master), name
+        output.unlink()
+    fixes.write_text(json.dumps([
+        {"kind": "picture", "donor": str(fix), "first": FIRST, "end": FIRST + COUNT, "donor_first": DONOR_FIRST},
+        {"kind": "audio", "donor": str(patch), "at_sample": first, "donor_first": donor_first, "samples": count, "map": "1.2=1.1"},
+    ]), encoding="utf-8")
+    cli(BINARY, "splice-many", "--accept-levels", "--full-decode", master, fixes, output)
+    assert display_hashes(output) == expected and native_hashes(output) == native, name
+    assert sound(output) == repaired and stored(output, "d:0") == stored(master, "d:0"), name
+    assert description(output) == description(master), name
+    for path in (output, patch, fixes):
+        path.unlink()
+
+
 def repair(name, form, size, app="resolve", quality=4, **options):
     # Encode the master in one run and the fix in another, as an editor does.
     master = movie(name, packets(form, size, quality), size, form, app, **options)
@@ -161,6 +203,8 @@ def repair(name, form, size, app="resolve", quality=4, **options):
             assert stored(output, stream) == stored(master, stream), (name, stream)
         assert stored(master, "d:0") and (stored(master, "a:0") or not options.get("sound", True))
         output.unlink()
+    if options.get("sound", True):
+        repair_sound(name, master, fix, expected, native)
     print("PASS", name, probe(master)["streams"][0]["pix_fmt"], flush=True)
     master.unlink()
     fix.unlink()

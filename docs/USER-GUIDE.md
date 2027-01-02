@@ -41,7 +41,7 @@ Keep the master, the fix and the plan together if you may need to verify again. 
 
 ## More than one fix
 
-For 2 to 32 picture and sound fixes to one MOV master, write a [fix list](FIX-LISTS.md). To keep a plan of the whole list and verify against it later, use [`plan-many`](CLI.md#several-fixes-to-one-master). An MXF master takes one fix at a time.
+For 2 to 32 picture and sound fixes to one master, write a [fix list](FIX-LISTS.md). To keep a plan of the whole list and verify against it later, use [`plan-many`](CLI.md#several-fixes-to-one-master).
 
 [Batch](CLI.md#batch) is for separate jobs that each make their own movie.
 

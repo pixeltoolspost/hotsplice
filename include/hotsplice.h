@@ -44,6 +44,11 @@ enum hotsplice_flag {
     HOTSPLICE_DRY_RUN = 16,
     HOTSPLICE_AUDIO_FADE = 32,
     HOTSPLICE_ACCEPT_LEVELS = 128, /* A person saw the levels_warning and wants this fix written as it is. */
+    HOTSPLICE_PICTURE_CHECK = 256, /* Compare coded pictures with the decoder in picture_check. */
+    HOTSPLICE_ALL_LEVELS = 512, /* Check levels on every inserted picture where a decoder is available. */
+    HOTSPLICE_ARCHIVE_VERIFY = 1024, /* Verify only. master: saved plan SHA-256, patch: saved output SHA-256,
+                                      * position: optional path to a JSON object mapping old source paths to copies. */
+    HOTSPLICE_PSE_NOT_TESTED = 2048, /* Opt in to resetting the existing UK DPP PSE result on a picture repair. */
     HOTSPLICE_PLAN_TEXT = 1u << 20 /* Apply or plan-many from input JSON bytes instead of a path. */
 };
 
@@ -75,6 +80,9 @@ typedef struct hotsplice_request_v1 {
     hotsplice_cancel_fn should_cancel;
     void *user;
     uint64_t audio_fade_samples; /* Set HOTSPLICE_AUDIO_FADE to enable an explicit PCM fade. */
+    /* With HOTSPLICE_PICTURE_CHECK: "apple" on a Mac, "ffmpeg" to search PATH, or the path to an FFmpeg program.
+     * Hot/Splice runs that program. A request without the flag must leave this null. */
+    const char *picture_check;
 } hotsplice_request_v1;
 
 typedef struct hotsplice_result_v1 {

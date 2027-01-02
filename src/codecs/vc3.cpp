@@ -34,7 +34,7 @@ constexpr Mode modes[] {
     {1251,8,1280,720,458752,"DNxHD HQ"},
     {1252,8,1280,720,303104,"DNxHD SQ"},
     {1256,10,1920,1080,1835008,"DNxHD 444",false,true,false,2},
-    // Thin rasters. The MOV reader refuses these before it reaches a coding unit.
+    // Thin rasters. The MOV reader separately checks the label set it can preserve.
     {1258,8,960,720,212992,"DNxHD TR",false,false,false,2},
     {1259,8,1440,1080,417792,"DNxHD TR",false,false,false,2},
     {1260,8,1440,1080,417792,"DNxHD TR",false,false,false,2,true},

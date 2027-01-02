@@ -5,6 +5,7 @@
 #include "internal.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <optional>
 #include <set>
@@ -39,8 +40,10 @@ struct Item {
         const bool registered=key[8]==0x0d && key[9]==1,avid=key[8]==0x0e && key[9]==4;
         return be(key.data(),4)==0x060e2b34 && key[4]==1 && key[5]==2 && (registered || avid) && key[10]==3 && key[11]==1 && key[12]==kind;
     }
-    bool picture() const { return essence(0x15); }
-    bool sound() const { return essence(0x16); }
+    bool d10_picture() const { return essence(5) && is({0x0d,1,3,1,5,1,1}) && key[15]==0; }
+    bool d10_sound() const { return essence(6) && is({0x0d,1,3,1,6,1,0x10}) && key[15]==0; }
+    bool picture() const { return essence(0x15) || d10_picture(); }
+    bool sound() const { return essence(0x16) || d10_sound(); }
     uint64_t header() const { return value-at; }
 };
 
@@ -136,7 +139,7 @@ struct Walk {
             else {
                 if (item.partition()) {
                     const auto pack=file.read(item.value,size_t(std::min<uint64_t>(item.size(),88)));
-                    packs.push_back({items.size(),uint32_t(field_at(pack,4,4)),uint32_t(field_at(pack,48,4)),
+                    packs.push_back({items.size(),std::max(uint32_t(field_at(pack,4,4)),uint32_t(1)),uint32_t(field_at(pack,48,4)),
                                      uint32_t(field_at(pack,60,4)),field_at(pack,8,8),field_at(pack,16,8),
                                      field_at(pack,24,8),field_at(pack,32,8),field_at(pack,40,8),field_at(pack,52,8)});
                 }
@@ -193,6 +196,41 @@ struct Table {
 
 struct Unit { size_t first,last; uint64_t offset; };
 
+// The constant-byte index carries no picture type or field order. Read them from the frames instead.
+void check_d10_picture(const File& file,Span span) {
+    require(span.size>=125125 && span.size<=250000,"MXF check: invalid D-10 picture length.");
+    const auto bytes=file.read(span.offset,size_t(span.size));
+    require(field_at(bytes,0,4)==0x000001b3,"MXF check: D-10 picture has no sequence header.");
+    const auto raster=field_at(bytes,4,3);
+    const auto rate=bytes[7]&15;
+    const bool pal=raster==0x2d0260 && rate==3;
+    require(pal || (raster==0x2d0200 && rate==4),"MXF check: wrong D-10 raster or frame rate.");
+    const auto bit_rate=field_at(bytes,8,3)>>6;
+    require((bit_rate==75000 || bit_rate==100000 || bit_rate==125000) &&
+            span.size==bit_rate*(pal ? 400u : 1001u)/(pal ? 200u : 600u),"MXF check: D-10 edit unit has the wrong length.");
+    bool sequence=false,picture=false,fields=false;
+    for (size_t at=8;at+9<=bytes.size();++at) {
+        if (bytes[at] || bytes[at+1] || bytes[at+2]!=1) continue;
+        const auto code=bytes[at+3];
+        if (code>=1 && code<=0xaf) break;
+        if (code==0) {
+            require((field_at(bytes,at+4,2)>>3)==1,"MXF check: D-10 picture is not an independent I frame.");
+            picture=true;
+        }
+        if (code!=0xb5) continue;
+        if (bytes[at+4]>>4==1) {
+            require((field_at(bytes,at+4,3)&0x0fffff)==0x85400,
+                    "MXF check: wrong D-10 sequence profile, level or scan.");
+            sequence=true;
+        } else if (bytes[at+4]>>4==8) {
+            require((bytes[at+6]&3)==3 && (bytes[at+7]&0x80) && !(bytes[at+7]&2) && !(bytes[at+8]&0x80),
+                    "MXF check: wrong D-10 field order or picture structure.");
+            fields=true;
+        }
+    }
+    require(sequence && picture && fields,"MXF check: incomplete D-10 picture headers.");
+}
+
 // The programme as its own index, partitions and element order describe it.
 struct Programme {
     const Walk& walk;
@@ -222,7 +260,16 @@ struct Programme {
         if (!clip && units.size()==1 && total>1 && tables.front().step!=walk.lengths.at(sid)) clip=true;
         if (clip) split();
         else {
-            for (const auto i:picture_items) pictures.push_back({walk.items[i].value,walk.items[i].size()});
+            for (const auto i:picture_items) {
+                const auto& item=walk.items[i];
+                const Span picture{item.value,item.size()};
+                if (item.d10_picture()) {
+                    callbacks.check();
+                    require(tables.front().step!=0,"MXF check: D-10 requires a constant edit-unit index.");
+                    check_d10_picture(walk.file,picture);
+                }
+                pictures.push_back(picture);
+            }
             check_seeks(callbacks);
         }
     }
@@ -258,6 +305,17 @@ struct Programme {
         if (at>=end || end-at>1024*1024) return false;
         const auto bytes=walk.file.read(at,size_t(end-at));
         return std::all_of(bytes.begin(),bytes.end(),[](uint8_t byte) { return !byte; });
+    }
+
+    // The first bytes of an index entry: display offset, keyframe offset and flags.
+    std::array<uint8_t,3> lead(uint64_t unit) const {
+        for (const auto& table:tables) {
+            if (table.step || unit<table.start || unit>=table.start+table.duration) continue;
+            const auto at=size_t(8+(unit-table.start)*(11+4*table.slices));
+            require(at+3<=table.entries.size(),"MXF check: the index is truncated.");
+            return {table.entries[at],table.entries[at+1],table.entries[at+2]};
+        }
+        throw std::runtime_error("MXF check: the index has no entry for a picture.");
     }
 
     void split() {
@@ -340,7 +398,11 @@ void check_pointers(const Walk& walk) {
 using Properties = std::map<uint16_t,Bytes>;
 struct Node { uint8_t kind; Properties fields; };
 
-struct ProgrammeSound { std::array<uint8_t,4> number; unsigned channels{},frame_bytes{}; };
+struct ProgrammeSound {
+    std::array<uint8_t,4> number;
+    unsigned channels{},frame_bytes{};
+    bool d10{};
+};
 
 // Follows programme tracks to file tracks, one clip each, all starting at zero.
 std::vector<ProgrammeSound> check_timeline(const Walk& walk,const Programme& programme) {
@@ -448,13 +510,21 @@ std::vector<ProgrammeSound> check_timeline(const Walk& walk,const Programme& pro
             continue;
         }
         require(element->sound(),"MXF check: a programme track points to other data.");
-        ProgrammeSound sound{target->number};
+        ProgrammeSound sound{target->number,0,0,element->d10_sound()};
         const auto& root=node(get(*source->second,0x4701),0);
         const auto consider=[&](const Node& descriptor) {
-            if ((descriptor.kind!=0x47 && descriptor.kind!=0x48) || !descriptor.fields.contains(0x3006) ||
-                property(descriptor.fields,0x3006,4)!=target->id) return;
-            sound.channels=unsigned(property(descriptor.fields,0x3d07,4));
-            sound.frame_bytes=unsigned(property(descriptor.fields,0x3d0a,2));
+            if (!descriptor.fields.contains(0x3006) || property(descriptor.fields,0x3006,4)!=target->id) return;
+            if (sound.d10) {
+                require(descriptor.kind==0x42,"MXF check: missing D-10 sound descriptor.");
+                sound.channels=unsigned(property(descriptor.fields,0x3d07,4));
+                const auto bits=property(descriptor.fields,0x3d01,4);
+                require((bits==16 || bits==24) && (sound.channels==4 || sound.channels==8),
+                        "MXF check: unsupported D-10 sample description.");
+                sound.frame_bytes=sound.channels*unsigned(bits/8);
+            } else if (descriptor.kind==0x47 || descriptor.kind==0x48) {
+                sound.channels=unsigned(property(descriptor.fields,0x3d07,4));
+                sound.frame_bytes=unsigned(property(descriptor.fields,0x3d0a,2));
+            }
         };
         if (root.kind==0x44) {
             const auto& list=get(root,0x3f01);
@@ -505,7 +575,126 @@ void same_except(const Walk& before,const Item& a,const Walk& after,const Item& 
     require(x==y,"MXF check: a structure differs from the master beyond its offsets.");
 }
 
-std::vector<Span> index_offsets(const File& file,const Item& item,uint32_t sid) {
+// Where an MPEG-2 picture is shown and what starts at it, read from its own headers.
+struct Mpeg2Place { unsigned place{}; uint8_t type{}; bool group{},closed{},sequence{}; };
+
+std::optional<Mpeg2Place> read_mpeg2_place(const File& file,Span picture) {
+    const auto wanted=[&](size_t count) { return file.read(picture.offset,size_t(std::min<uint64_t>(picture.size,count))); };
+    auto bytes=wanted(4);
+    if (bytes.size()<4 || bytes[0] || bytes[1] || bytes[2]!=1 || (bytes[3] && bytes[3]!=0xb3 && bytes[3]!=0xb8)) return {};
+    for (size_t limit=4096;;limit*=16) {
+        bytes=wanted(limit);
+        Mpeg2Place found;
+        for (size_t at=0;at+8<=bytes.size();++at) {
+            if (bytes[at] || bytes[at+1] || bytes[at+2]!=1) continue;
+            const auto code=bytes[at+3];
+            found.sequence|=code==0xb3;
+            if (code==0xb8) {
+                found.group=true;
+                found.closed=bytes[at+7]>>6&1;
+            }
+            if (code) continue;
+            found.place=unsigned(bytes[at+4])<<2 | bytes[at+5]>>6;
+            found.type=bytes[at+5]>>3&7;
+            return found;
+        }
+        require(bytes.size()<picture.size,"MXF check: an MPEG-2 picture has no header.");
+    }
+}
+
+// Where the changing bytes of a SMPTE 328M timecode are in the file. It is the last thing in front of the first row.
+std::optional<uint64_t> find_mpeg2_clock(const File& file,Span picture) {
+    constexpr std::array<uint8_t,7> start{0,0,1,0xb2,0,1,3};
+    constexpr size_t length=16;
+    for (size_t limit=4096;;limit*=16) {
+        const auto bytes=file.read(picture.offset,size_t(std::min<uint64_t>(picture.size,limit)));
+        for (size_t at=0;at+4<=bytes.size();++at) {
+            if (bytes[at] || bytes[at+1] || bytes[at+2]!=1 || !bytes[at+3] || bytes[at+3]>0xaf) continue;
+            if (at<length || !std::equal(start.begin(),start.end(),bytes.begin()+long(at-length))) return {};
+            return picture.offset+at-length+start.size();
+        }
+        require(bytes.size()<picture.size,"MXF check: an MPEG-2 picture has no rows.");
+    }
+}
+
+// The stored picture for each shown frame, from the pictures' own headers.
+std::vector<size_t> read_mpeg2_order(const File& file,const std::vector<Span>& pictures,const Callbacks& callbacks) {
+    std::vector<size_t> order(pictures.size(),pictures.size());
+    size_t group=0;
+    for (size_t i=0;i<pictures.size();++i) {
+        callbacks.check();
+        const auto header=read_mpeg2_place(file,pictures[i]);
+        require(header.has_value(),"MXF check: a picture isn't MPEG-2 like the others.");
+        if (header->group) group=i;
+        const auto shown=group+header->place;
+        require(shown<order.size() && order[shown]==order.size(),"MXF check: two MPEG-2 pictures are shown at the same time.");
+        order[shown]=i;
+    }
+    return order;
+}
+
+// Every index entry has to send a player to the right MPEG-2 picture, judged by the pictures alone.
+void check_mpeg2_seeks(const File& file,const Programme& programme,const Callbacks& callbacks) {
+    const auto& pictures=programme.pictures;
+    const auto headers=[&] {
+        std::vector<Mpeg2Place> all;
+        for (const auto picture:pictures) {
+            callbacks.check();
+            const auto header=read_mpeg2_place(file,picture);
+            require(header.has_value(),"MXF check: a picture isn't MPEG-2 like the others.");
+            all.push_back(*header);
+        }
+        return all;
+    }();
+    size_t group=0,previous=0;
+    for (size_t i=0;i<headers.size();++i) {
+        const auto& header=headers[i];
+        if (header.group) {
+            previous=i ? group : i;
+            group=i;
+        }
+        require(i || header.group,"MXF check: the first picture doesn't start a group.");
+        const auto shown=group+header.place;
+        require(shown<headers.size() && int64_t(i)-int64_t(shown)==int8_t(programme.lead(shown)[0]),
+                "MXF check: the index shows an MPEG-2 picture at the wrong time.");
+        const auto lead=programme.lead(i);
+        const auto start=int64_t(i)+int8_t(lead[1]);
+        const bool whole=header.type==1,open=header.type==3 && !headers[group].closed && header.place<headers[group].place;
+        require(start>=int64_t(open ? previous : group) && start<=int64_t(i) && headers[size_t(start)].type==1 && whole==(start==int64_t(i)) &&
+                whole==!(lead[2]&0x30) && (whole || !(lead[2]&0x80)) && (header.sequence || !(lead[2]&0x40)),
+                "MXF check: seeking through the index reaches the wrong MPEG-2 picture.");
+    }
+}
+
+// The decoder settings that an AVC picture holds, or nothing for another codec.
+std::optional<std::vector<Bytes>> read_avc_settings(const File& file,Span picture) {
+    for (uint64_t limit=16384;;limit*=16) {
+        const auto bytes=file.read(picture.offset,size_t(std::min(picture.size,limit)));
+        std::vector<Bytes> found;
+        size_t open=0;
+        bool started=false;
+        for (size_t at=0;at+4<=bytes.size();++at) {
+            if (bytes[at] || bytes[at+1] || bytes[at+2]!=1) continue;
+            const auto kind=bytes[at+3]&0x9f;
+            if (!at || !started) {
+                // Another codec's data can hold the same bytes further in.
+                if (std::any_of(bytes.begin(),bytes.begin()+long(at),[](uint8_t byte) { return byte!=0; })) return {};
+                started=true;
+            }
+            if (open) {
+                auto end=at;
+                while (end>open && !bytes[end-1]) --end;
+                found.emplace_back(bytes.begin()+long(open),bytes.begin()+long(end));
+            }
+            open=kind==7 || kind==8 ? at+3 : 0;
+            if (kind==1 || kind==5) return found;
+            if (kind<5 || kind>12) return {};
+        }
+        if (bytes.size()==picture.size) return {};
+    }
+}
+
+std::vector<Span> index_offsets(const File& file,const Item& item,uint32_t sid,size_t kept) {
     const auto fields=set_fields(file,item);
     std::vector<Span> free;
     if (property(fields,0x3f07,4)!=sid || !fields.contains(0x3f0a)) return free;
@@ -516,11 +705,25 @@ std::vector<Span> index_offsets(const File& file,const Item& item,uint32_t sid) 
         if (tag==0x3f0a) {
             const auto stride=field_at(bytes,at+4,4);
             require(stride>=11,"MXF check: the index entry size is invalid.");
-            for (auto entry=at+8;entry+stride<=at+size;entry+=stride) free.push_back({entry+3,stride-3});
+            for (auto entry=at+8;entry+stride<=at+size;entry+=stride) free.push_back({entry+kept,stride-kept});
         }
         at+=size_t(size);
     }
     return free;
+}
+}
+
+namespace {
+uint64_t sound_count(const File& file,const Item& item,const ProgrammeSound& sound) {
+    if (sound.d10) {
+        const auto header=file.read(item.value,4);
+        const auto count=uint64_t(header[1])+(uint64_t(header[2])<<8);
+        require(item.size()>=4 && item.size()==4+32*count && count<=1920 &&
+                header[3]==(1u<<sound.channels)-1,"MXF check: invalid D-10 AES3 element length or channels.");
+        return count;
+    }
+    require(item.size()%sound.frame_bytes==0,"MXF check: a sound item ends inside a sample.");
+    return item.size()/sound.frame_bytes;
 }
 }
 
@@ -529,9 +732,10 @@ std::vector<StoredSound> stored_mxf_sounds(const File& file,const Callbacks& cal
     const Programme programme(walk,callbacks);
     std::vector<StoredSound> stored;
     std::map<std::array<uint8_t,4>,size_t> tracks;
-    for (const auto& sound:check_timeline(walk,programme)) {
+    const auto sounds=check_timeline(walk,programme);
+    for (const auto& sound:sounds) {
         require(tracks.emplace(sound.number,stored.size()).second,"MXF check: two sound tracks share one number.");
-        stored.push_back({sound.channels,sound.frame_bytes,0,{}});
+        stored.push_back({sound.channels,sound.frame_bytes,0,{},sound.d10});
     }
     for (const auto& unit:programme.units)
         for (auto i=unit.first;i<unit.last;++i) {
@@ -542,40 +746,239 @@ std::vector<StoredSound> stored_mxf_sounds(const File& file,const Callbacks& cal
             if (!item.sound() || found==tracks.end()) continue;
             auto& sound=stored[found->second];
             if (!sound.frame_bytes || !item.size()) continue;
-            require(item.size()%sound.frame_bytes==0,"MXF check: a sound item ends inside a sample.");
-            const auto count=item.size()/sound.frame_bytes;
-            sound.runs.push_back({item.value,item.size(),sound.samples,count});
+            const auto count=sound_count(file,item,sounds[found->second]);
+            const uint64_t header=sound.d10 ? 4 : 0;
+            sound.runs.push_back({item.value+header,item.size()-header,sound.samples,count});
             sound.samples+=count;
         }
     return stored;
 }
 
-void verify_mxf_picture(const File& master,const File& donor,const File& output,Range range,const Callbacks& callbacks) {
-    const Walk before(master,callbacks),fix(donor,callbacks),after(output,callbacks);
-    const Programme original(before,callbacks),patch(fix,callbacks),delivered(after,callbacks);
-    require(range.first<range.end && range.end<=original.pictures.size() && range.donor_first<=patch.pictures.size() &&
-            range.end-range.first<=patch.pictures.size()-range.donor_first,"MXF check: the fix does not cover the range.");
+namespace {
+// Independent storage check. Changed slots may differ only in the declared PCM bits and active parity.
+void check_d10_sound(const File& master,const Item& a,const File& output,const Item& b,uint64_t first,const ProgrammeSound& sound,
+                     const std::vector<const SoundChange*>& changes) {
+    const auto count=sound_count(master,a,sound);
+    require(a.size()==b.size(),"MXF check: a D-10 sound item changed size.");
+    const auto before=master.read(a.value,size_t(a.size())),after=output.read(b.value,size_t(b.size()));
+    require(std::equal(before.begin(),before.begin()+4,after.begin()),"MXF check: a D-10 AES3 header changed.");
+    const bool status=before[0]&128;
+    for (const auto* change:changes) {
+        for (auto sample=std::max(first,change->start);sample<std::min(first+count,change->end);++sample) {
+            const auto offset=size_t(4+(sample-first)*32+change->channel*4);
+            const auto* word=after.data()+offset;
+            require((word[0]&7)==change->channel,"MXF check: D-10 sound channel moved.");
+            if (status) {
+                const auto parity=std::popcount(unsigned(word[0]>>4)) + std::popcount(word[1]) +
+                    std::popcount(word[2]) + std::popcount(word[3]);
+                require(parity%2==0,"MXF check: wrong parity in an edited D-10 AES3 sample.");
+            }
+        }
+    }
+    for (uint64_t i=0;i<count;++i) {
+        unsigned selected=0;
+        for (const auto* change:changes)
+            if (first+i>=change->start && first+i<change->end) selected|=1u<<change->channel;
+        for (unsigned channel=0;channel<8;++channel) {
+            const auto offset=size_t(4+i*32+channel*4);
+            const auto changed=selected&(1u<<channel);
+            const bool wide=sound.frame_bytes/sound.channels==3;
+            const std::array<uint8_t,4> allowed{uint8_t(wide ? 0xf0 : 0),uint8_t(wide ? 0xff : 0xf0),0xff,
+                                              uint8_t(status ? 0x8f : 0x0f)};
+            for (size_t byte=0;byte<4;++byte)
+                require(((before[offset+byte]^after[offset+byte])&~(changed ? allowed[byte] : 0))==0,
+                        "MXF check: bytes outside the replaced D-10 samples differ from the master.");
+        }
+    }
+}
+
+// The samples of one sound item that a fix may change. Everything else in it has to match.
+void check_sound(const File& master,const Item& a,const File& output,const Item& b,uint64_t first,const ProgrammeSound& sound,
+                 const std::vector<const SoundChange*>& changes,const Callbacks& callbacks) {
+    require(a.size()==b.size(),"MXF check: a KLV length differs from the master.");
+    const auto frame=sound.frame_bytes,width=frame/sound.channels;
+    Bytes x(size_t(std::min<uint64_t>(a.size(),1024*1024/frame*frame))),y(x.size());
+    for (uint64_t done=0;done<a.size();) {
+        callbacks.check();
+        const auto count=size_t(std::min<uint64_t>(a.size()-done,x.size()));
+        master.read(a.value+done,x.data(),count);
+        output.read(b.value+done,y.data(),count);
+        const auto from=first+done/frame,end=from+count/frame;
+        for (const auto* change:changes)
+            for (auto sample=std::max(from,change->start);sample<std::min(end,change->end);++sample)
+                std::copy_n(x.begin()+long((sample-from)*frame+change->channel*width),width,
+                            y.begin()+long((sample-from)*frame+change->channel*width));
+        require(std::equal(x.begin(),x.begin()+long(count),y.begin()),
+                "MXF check: sound outside the replaced samples differs from the master.");
+        done+=count;
+    }
+}
+}
+
+namespace {
+bool dpp_framework(const Item& item) {
+    auto key=item.key;
+    key[7]=0;
+    return key==Key{0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0,0x0d,0x0c,0x01,0x01,0x01,0x01,0,0};
+}
+
+uint16_t pse_tag(const Walk& walk) {
+    const auto& primer=walk.items.at(walk.packs.front().item+1);
+    require(primer.is({0x0d,1,2,1,1,5,1}) && primer.size()<=8+18*4096,"MXF check: invalid UK DPP primer.");
+    const auto bytes=walk.file.read(primer.value,size_t(primer.size()));
+    const auto count=field_at(bytes,0,4);
+    require(field_at(bytes,4,4)==18 && count<=4096 && bytes.size()==8+count*18,"MXF check: invalid primer entries.");
+    constexpr Key property{0x06,0x0e,0x2b,0x34,1,1,1,0,0x0d,0x0c,1,1,1,1,0x0d,0};
+    uint16_t selected=0;
+    for (size_t at=8;at<bytes.size();at+=18) {
+        Key key{};
+        std::copy_n(bytes.begin()+at+2,key.size(),key.begin());
+        key[7]=0;
+        if (key!=property) continue;
+        require(!selected,"MXF check: ambiguous UK DPP PSE tag.");
+        selected=uint16_t(field_at(bytes,at,2));
+    }
+    require(selected!=0,"MXF check: missing UK DPP PSE tag.");
+    return selected;
+}
+
+void check_pse_set(const Walk& before,const Item& a,const Walk& after,const Item& b,uint16_t tag,
+                   std::optional<Bytes>& instance) {
+    require(a.size()==b.size() && a.size()<=16*1024*1024,"MXF check: a UK DPP framework changed size.");
+    const auto fields=set_fields(before.file,a);
+    const auto uid=fields.find(0x3c0a);
+    require(uid!=fields.end() && uid->second.size()==16 && (!instance || *instance==uid->second),
+            "MXF check: ambiguous UK DPP framework identity.");
+    instance=uid->second;
+    auto bytes=before.file.read(a.value,size_t(a.size()));
+    bool changed=false;
+    for (size_t at=0;at<bytes.size();) {
+        const auto local=field_at(bytes,at,2),size=field_at(bytes,at+2,2);
+        at+=4;
+        if (local==tag) {
+            require(size==1 && bytes[at]<=2,"MXF check: invalid UK DPP PSE result.");
+            bytes[at]=2;
+            changed=true;
+        }
+        at+=size;
+    }
+    require(changed && bytes==after.file.read(b.value,size_t(b.size())),
+            "MXF check: expected only the UK DPP PSE result to be set to Not tested.");
+}
+}
+
+void verify_mxf(const File& master,const File& output,const std::vector<PictureRequest>& pictures,
+                const std::vector<SoundChange>& changes,const Callbacks& callbacks,bool reset_pse,bool opaque_picture) {
+    require(!opaque_picture || (pictures.empty() && !changes.empty() && !reset_pse),
+            "MXF check: opaque picture requires an audio-only repair.");
+    const Walk before(master,callbacks),after(output,callbacks);
+    const Programme original(before,callbacks),delivered(after,callbacks);
+    const auto pse=reset_pse ? pse_tag(before) : 0;
+    std::optional<Bytes> dpp_instance;
     require(delivered.pictures.size()==original.pictures.size() && before.items.size()==after.items.size() &&
             before.packs.size()==after.packs.size() && delivered.sid==original.sid && delivered.clip==original.clip,
             "MXF check: the output has a different structure from the master.");
-    bool moved=false;
-    const auto expected=[&](size_t i) {
-        const bool replaced=i>=range.first && i<range.end;
-        return std::pair{replaced ? &donor : &master,
-                         replaced ? patch.pictures[size_t(range.donor_first+i-range.first)] : original.pictures[i]};
-    };
-    for (size_t i=0;i<original.pictures.size();++i) {
-        const auto [file,span]=expected(i);
+    // MPEG-2 index entries describe the picture itself, so a new picture brings its own.
+    const bool mpeg2=!opaque_picture && read_mpeg2_place(master,original.pictures.front()).has_value();
+    const bool own_entries=!original.tables.front().step && mpeg2;
+    using Lead=std::array<uint8_t,3>;
+    const auto lead=[&](const Programme& programme,uint64_t unit) { return own_entries ? programme.lead(unit) : Lead{}; };
+    struct Source { const File* file; Span bytes; Lead lead; };
+    std::vector<Source> expected;
+    for (const auto span:original.pictures) expected.push_back({&master,span,lead(original,expected.size())});
+    std::map<const File*,std::vector<Source>> fixes;
+    std::vector<bool> replaced(expected.size());
+    for (const auto& [donor,range]:pictures) {
+        if (!fixes.contains(donor)) {
+            const Walk fix(*donor,callbacks);
+            const Programme programme(fix,callbacks);
+            auto& sources=fixes[donor];
+            for (const auto span:programme.pictures) sources.push_back({donor,span,lead(programme,sources.size())});
+        }
+        const auto& source=fixes.at(donor);
+        require(range.first<range.end && range.end<=expected.size() && range.donor_first<=source.size() &&
+                range.end-range.first<=source.size()-range.donor_first,"MXF check: the fix does not cover the range.");
+        for (auto i=range.first;i<range.end;++i) {
+            require(!replaced[size_t(i)],"MXF check: two fixes replace the same picture.");
+            replaced[size_t(i)]=true;
+            expected[size_t(i)]=source[size_t(range.donor_first+i-range.first)];
+        }
+    }
+    // A new MPEG-2 picture has the master's timecode for its frame in place of its own.
+    constexpr uint64_t clock_size=5;
+    struct Clock { uint64_t from{},master{},output{}; };
+    std::vector<std::optional<Clock>> clocks(expected.size());
+    bool has_clocks=false;
+    for (size_t i=0;mpeg2 && !has_clocks && i<expected.size();++i)
+        has_clocks=replaced[i] && (find_mpeg2_clock(*expected[i].file,expected[i].bytes) || find_mpeg2_clock(master,original.pictures[i]));
+    if (has_clocks) {
+        const auto old=read_mpeg2_order(master,original.pictures,callbacks),now=read_mpeg2_order(output,delivered.pictures,callbacks);
+        for (size_t frame=0;frame<now.size();++frame) {
+            const auto i=now[frame];
+            if (!replaced[i]) continue;
+            const auto from=find_mpeg2_clock(*expected[i].file,expected[i].bytes),shown=find_mpeg2_clock(master,original.pictures[old[frame]]),
+                       made=find_mpeg2_clock(output,delivered.pictures[i]);
+            require(from && shown && made && *made-delivered.pictures[i].offset==*from-expected[i].bytes.offset,
+                    "MXF check: a new picture doesn't hold a timecode where the fix and the master do.");
+            clocks[i]=Clock{*from,*shown,*made};
+        }
+    }
+    bool moved=false,reindexed=false;
+    for (size_t i=0;i<expected.size();++i) {
+        const auto [file,span,entry]=expected[i];
+        require(lead(delivered,i)==entry,"MXF check: an index entry doesn't belong to its picture.");
+        reindexed|=entry!=lead(original,i);
         const auto actual=delivered.pictures[i];
         require(span.size==actual.size,"MXF check: a picture has the wrong length.");
         moved|=span.size!=original.pictures[i].size;
-        same_bytes(*file,span.offset,output,actual.offset,span.size,i>=range.first && i<range.end ?
-                   "MXF check: a replaced picture differs from the fix." :
-                   "MXF check: bytes outside the replaced pictures differ from the master.",callbacks);
-        callbacks.update(HOTSPLICE_VERIFYING,i+1,original.pictures.size());
+        constexpr auto differs="MXF check: a replaced picture differs from the fix.";
+        if (const auto& clock=clocks[i]) {
+            const auto before_clock=clock->from-span.offset,after_clock=before_clock+clock_size;
+            require(after_clock<=span.size,"MXF check: a picture ends inside its timecode.");
+            same_bytes(*file,span.offset,output,actual.offset,before_clock,differs,callbacks);
+            same_bytes(master,clock->master,output,clock->output,clock_size,
+                       "MXF check: a new picture doesn't hold the master's timecode for its frame.",callbacks);
+            same_bytes(*file,span.offset+after_clock,output,actual.offset+after_clock,span.size-after_clock,differs,callbacks);
+        } else same_bytes(*file,span.offset,output,actual.offset,span.size,replaced[i] ? differs :
+                          "MXF check: bytes outside the replaced pictures differ from the master.",callbacks);
+        callbacks.update(HOTSPLICE_VERIFYING,i+1,expected.size());
+    }
+    if (own_entries) {
+        const auto trailing=[&](const Programme& p) { return p.tables.back().start+p.tables.back().duration>p.pictures.size(); };
+        require(trailing(original)==trailing(delivered) && (!trailing(original) || original.lead(expected.size())==delivered.lead(expected.size())),
+                "MXF check: the last index entry differs from the master.");
+        check_mpeg2_seeks(output,delivered,callbacks);
+    }
+    for (size_t i=0;i<expected.size();++i) if (replaced[i]) {
+        const auto old=read_avc_settings(master,original.pictures[i]);
+        if (!old) break;
+        const auto now=read_avc_settings(output,delivered.pictures[i]);
+        require(now.has_value() && (old->empty() || *now==*old),"MXF check: a new picture doesn't hold the master's decoder settings.");
     }
     require(!moved || !original.clip,"MXF check: a clip-wrapped picture changed its length.");
     if (!moved) require(master.size()==output.size(),"MXF check: the output length differs from the master.");
+    const auto sounds=check_timeline(after,delivered);
+    struct Edited { const ProgrammeSound* sound; std::vector<const SoundChange*> changes; uint64_t samples; };
+    std::map<std::array<uint8_t,4>,Edited> edited;
+    for (const auto& change:changes) {
+        const auto& sound=sounds.at(change.track);
+        require(sound.channels && sound.frame_bytes && sound.frame_bytes%sound.channels==0 && change.channel<sound.channels &&
+                change.start<change.end,"MXF check: an edited sound track is not plain PCM.");
+        auto& entry=edited[sound.number];
+        require(!entry.sound || entry.sound==&sound,"MXF check: two sound tracks share one number.");
+        entry.sound=&sound;
+        entry.changes.push_back(&change);
+    }
+    const auto sound_in=[&](size_t item) -> Edited* {
+        const auto& key=before.items[item].key;
+        if (edited.empty() || !before.items[item].sound()) return nullptr;
+        const auto unit=std::ranges::upper_bound(original.units,item,{},&Unit::first);
+        if (unit==original.units.begin() || item>=std::prev(unit)->last) return nullptr;
+        std::array<uint8_t,4> number;
+        std::copy_n(key.begin()+12,4,number.begin());
+        const auto found=edited.find(number);
+        return found==edited.end() ? nullptr : &found->second;
+    };
     size_t pack=0;
     for (size_t i=0;i<before.items.size();++i) {
         const auto& a=before.items[i];
@@ -592,65 +995,24 @@ void verify_mxf_picture(const File& master,const File& donor,const File& output,
             std::vector<Span> free;
             for (size_t p=0;p<before.packs.size();++p) free.push_back({12*p+4,8});
             same_except(before,a,after,b,free);
-        } else if (moved && a.index()) {
-            const auto free=index_offsets(master,a,original.sid);
+        } else if ((moved || reindexed) && a.index()) {
+            // The start of an MPEG-2 entry was compared above. Any other entry keeps its first three bytes.
+            const auto free=index_offsets(master,a,original.sid,own_entries ? 0 : 3);
             same_except(before,a,after,b,free);
-            // The three leading bytes of each entry are covered by the comparison above.
+        } else if (pse && dpp_framework(a)) check_pse_set(before,a,after,b,uint16_t(pse),dpp_instance);
+        else if (auto* sound=sound_in(i)) {
+            if (sound->sound->d10) check_d10_sound(master,a,output,b,sound->samples,*sound->sound,sound->changes);
+            else check_sound(master,a,output,b,sound->samples,*sound->sound,sound->changes,callbacks);
+            sound->samples+=sound_count(master,a,*sound->sound);
         } else {
             require(a.size()==b.size(),"MXF check: a KLV length differs from the master.");
             same_bytes(master,a.value,output,b.value,a.size(),
                        "MXF check: bytes outside the replaced pictures differ from the master.",callbacks);
         }
     }
+    for (const auto& [number,entry]:edited)
+        for (const auto* change:entry.changes) require(change->end<=entry.samples,"MXF check: the edit runs past the sound track.");
+    require(!reset_pse || dpp_instance.has_value(),"MXF check: missing UK DPP framework.");
     check_pointers(after);
-    check_timeline(after,delivered);
-}
-
-void verify_mxf_sound(const File& master,const File& output,const std::vector<SoundChange>& changes,const Callbacks& callbacks) {
-    require(master.size()==output.size(),"MXF check: the output length differs from the master.");
-    const Walk walk(master,callbacks);
-    const Programme programme(walk,callbacks);
-    const auto sounds=check_timeline(walk,programme);
-    std::map<std::array<uint8_t,4>,const SoundChange*> selected;
-    for (const auto& change:changes) {
-        const auto& sound=sounds.at(change.track);
-        require(sound.channels && sound.frame_bytes && sound.frame_bytes%sound.channels==0 &&
-                selected.emplace(sound.number,&change).second,"MXF check: an edited sound track is not plain PCM.");
-    }
-    std::map<const SoundChange*,uint64_t> positions;
-    uint64_t compared=0;
-    const auto unchanged=[&](uint64_t end) {
-        same_bytes(master,compared,output,compared,end-compared,
-                   "MXF check: bytes outside the replaced samples differ from the master.",callbacks);
-        compared=end;
-    };
-    for (const auto& unit:programme.units)
-        for (auto i=unit.first;i<unit.last;++i) {
-            const auto& item=walk.items[i];
-            std::array<uint8_t,4> number;
-            std::copy_n(item.key.begin()+12,4,number.begin());
-            const auto found=selected.find(number);
-            if (!item.sound() || found==selected.end()) continue;
-            const auto& change=*found->second;
-            const auto& sound=sounds[change.track];
-            const auto first=positions[&change],count=item.size()/sound.frame_bytes;
-            positions[&change]=first+count;
-            const auto from=std::max(first,change.start),end=std::min(first+count,change.end);
-            if (from>=end) continue;
-            unchanged(item.value+(from-first)*sound.frame_bytes);
-            const auto width=sound.frame_bytes/sound.channels;
-            const auto bytes=size_t((end-from)*sound.frame_bytes);
-            const auto a=master.read(compared,bytes),b=output.read(compared,bytes);
-            for (size_t at=0;at<bytes;at+=width) {
-                const auto channel=unsigned(at/width%sound.channels);
-                if (std::find(change.channels.begin(),change.channels.end(),channel)!=change.channels.end()) continue;
-                require(std::equal(a.begin()+long(at),a.begin()+long(at+width),b.begin()+long(at)),
-                        "MXF check: an unselected channel differs from the master.");
-            }
-            compared+=bytes;
-        }
-    unchanged(master.size());
-    for (const auto& change:changes)
-        require(change.start<change.end && change.end<=positions[&change],"MXF check: the edit runs past the sound track.");
 }
 }

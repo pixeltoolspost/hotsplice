@@ -1,5 +1,13 @@
 # Match your export to the master
 
+> Draft documentation for 0.11.0. Awaiting approval.
+
+## Generate an FFmpeg command
+
+Run `hotsplice describe master.mov` for the master's picture and sound settings. For a progressive Rec. 709 ProRes 422 MOV master with square pixels, `hotsplice export-command master.mov` prints a command for a matching picture fix. It uses a separate FFmpeg install with the ProRes encoder and does not run the command.
+
+Prepare `source.mov` with the corrected pictures, the master's aspect ratio and rate, and the same Rec. 709 levels. The command writes `hotsplice-fix.mov` and refuses to overwrite an existing file. Check the result with `hotsplice check-donor master.mov hotsplice-fix.mov` before starting a repair.
+
 Hot/Splice™ copies your fix into the new movie without converting it, so the fix needs the same format, color settings and picture levels as the master. When something differs, Hot/Splice writes nothing and tells you what to change:
 
 ```text
@@ -10,6 +18,14 @@ To fix it: Set the codec to ProRes 422. Then export the fix again.
 ```
 
 Only the settings that differ are listed.
+
+## Download a Media Encoder preset
+
+[Hot/Splice ProRes 422 HQ, picture only](presets/Hot-Splice-ProRes-422-HQ-picture-only.epr)
+
+Import the `.epr` in Media Encoder through **Preset > Import**. Use it when your master and fix come from the same export workflow. The preset follows the source frame size and rate and writes a QuickTime MOV without sound.
+
+We used this file in Media Encoder 2027 to render a 1920 × 1080, 24 fps Rec. 709 master and fix. Hot/Splice repaired 24 frames, and all 240 output frames matched their expected decoded pictures.
 
 ## Before you export
 
@@ -73,7 +89,7 @@ The [formats page](FORMATS.md#files-from-editing-apps) lists the DNx types that 
 
 ## Premiere Pro, Media Composer and Final Cut Pro
 
-**We haven't tested fixes exported from these applications.** The names below come from their makers' help pages or from the guides linked here, and yours may differ. Make a short export first and run `check-donor` on it. It tells you what's different before you spend time on the real one.
+We tested [H.265 from Premiere Pro and Media Encoder](#h265-from-premiere-pro-and-media-encoder) and [ProRes 422 HQ from Media Encoder](#download-a-media-encoder-preset). The menu names below follow the linked guides. Make a short export first and run `check-donor` on it. It tells you what differs from the master.
 
 **Premiere Pro.** Mark In and Out in the sequence. In the export settings, choose QuickTime for a MOV master and the preset that made the master, then limit the range to your In and Out points. [Adobe's export guide](https://helpx.adobe.com/premiere-pro/using/workflow-overview-exporting.html) also describes **Match Source** presets. They copy your sequence, which may not have the same settings as the master.
 
@@ -85,11 +101,59 @@ The [formats page](FORMATS.md#files-from-editing-apps) lists the DNx types that 
 
 Export the master and the fix from the same app, with the same quality setting. With FFmpeg, use the same version for both. See [which apps were tested](FORMATS.md#cineform-mov).
 
+## H.264 and H.265
+
+A fix in H.264 or H.265 should come from the same encoder as the master, with the same settings, and it has to cover [whole groups of pictures](FORMATS.md#h264-and-h265). Use the preset that made the master, in the same version of the application.
+
+1. Find the frames you need to replace in the master.
+2. Run `hotsplice inspect master.mp4` to list the cut points. Take the last one at or before your first frame, and the first one after your last frame.
+3. Export from the first of those up to the frame before the second.
+4. Run `hotsplice check-donor master.mp4 fix.mp4`.
+
+Keep the bit rate, profile, keyframe and B-frame settings the same. If a decoder would read different settings from the two file headers, Hot/Splice refuses the fix. [Some settings can differ](FORMATS.md#which-encoder-settings-can-differ).
+
+If your application offers a keyframe interval, a short one in the master makes later fixes shorter. For H.265, also choose closed groups (closed GOP) if you can.
+
+The levels check doesn't run on H.264, H.265, [XDCAM](MXF.md#xdcam), [AVC-Intra](MXF.md#avc-intra) or [JPEG 2000](MXF.md#jpeg-2000). Compare the brightness at both cuts yourself.
+
+### H.264 and H.265 from DaVinci Resolve
+
+We tested these settings with DaVinci Resolve Studio 21.2.2 on a Mac. Use the same ones for the master and the fix.
+
+| Setting | What we tested |
+| --- | --- |
+| Format | QuickTime and MP4 |
+| Codec and profile | H.264 with Auto, Main and High. H.265 with the default profile, Main and Main10. |
+| Bit depth | H.264 is always 8-bit. H.265 is 10-bit by default and 8-bit with Main. Main12 also gave 8-bit files. |
+| Quality | Automatic, and a limit of 20,000 Kb/s |
+| Other options | Network optimization, and multi-pass encoding for H.264 |
+| Presets | H.264 Master, H.265 Master, HyperDeck, YouTube 1080p, Vimeo 1080p and TikTok 1080p |
+
+Resolve chooses the cut points while it exports, about one a second and at some scene changes. They can land on different frames each time, even with the same settings. So read them from the finished master:
+
+1. Run `hotsplice inspect master.mp4` and find the cut points on either side of the frames you're replacing.
+2. In Resolve, set the In point at the first cut point and the Out point one frame before the second.
+3. Export that range with **Render** set to **Single clip**.
+
+Don't export the whole programme again and take the range from it. Its cut points can move, and Hot/Splice refused 13 of the 46 we tried that way.
+
+Interlaced exports, HDR tags and the keyframe settings on the Deliver page are untested.
+
+### H.265 from Premiere Pro and Media Encoder
+
+We tested full-length exports from the beta versions of both applications on a Mac: H.265 (HEVC) in MP4, 8-bit, 1920x1080, 30 fps. Every file had a cut point exactly every two seconds, so a new export of the whole edit lined up with the old one.
+
+1. Export the corrected edit again with the preset that made the master. Keep the start, the length and every setting the same.
+2. Run `hotsplice inspect` on both files and check that they list the same cut points.
+3. Replace the range between two cut points, and use the same frame number in both files.
+
+Exporting only the fix, 10-bit, MOV and H.264 are untested here. Run `check-donor` on a short export before you rely on them.
+
 ## Data levels
 
 Video levels put black at 64 and white at 940 on a 10-bit scale. Full levels use the whole range. If the fix uses one and the master uses the other, the fix looks too contrasty or too flat at the cut. Tags don't always show this, because a file can be tagged one way and rendered the other.
 
-Before it writes, Hot/Splice decodes a sample of pictures from the fix and compares them with the pictures they replace and the ones on either side. If the levels look wrong, it stops:
+Before it writes, Hot/Splice compares the fix with the pictures it replaces and the ones on either side. It examines every inserted picture in fixes of up to 100 frames. For longer fixes, use `--all-levels` to check every picture. If the levels look wrong, it stops:
 
 ```text
 The fix looks like it was exported at full data levels and the master at video levels.
@@ -112,6 +176,6 @@ The check compares pictures, so it's a safeguard and doesn't replace watching th
 
 - It can stop a fix that's correct. A contrast increase of about 15% can look the same as full levels, and so can a big exposure change.
 - It can miss a full or video level mistake in a flat gray picture, or in a shot that has nothing in common with the master around it. It tells you when the pictures are too different to compare.
-- It samples up to 12 pictures from each fix, and fewer per fix in a long list. One wrong picture in a long fix can fall between them.
+- By default, a fix longer than 100 frames is sampled at up to 12 pictures, with fewer samples per long fix in a long list. One wrong picture can fall between samples. The report gives the number examined.
 - It doesn't judge hue or saturation. Check color by eye.
 - A very bright picture pushed two stops brighter can clip and pass.

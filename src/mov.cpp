@@ -2,6 +2,7 @@
 #include "internal.hpp"
 #include "mxf.hpp"
 #include "codecs/cfhd.hpp"
+#include "codecs/h26x.hpp"
 #include "codecs/prores.hpp"
 #include "codecs/vc3.hpp"
 #include <algorithm>
@@ -23,6 +24,7 @@ constexpr size_t max_metadata = 256 * 1024 * 1024;
 constexpr auto max_tracks = 1000;
 constexpr uint64_t max_video_sample = 1024 * 1024 * 1024;
 constexpr size_t max_media_boxes = 16;
+constexpr uint32_t min_coded_sample = 6;
 
 uint16_t u16(const Bytes& b, size_t p) {
     require(p <= b.size() && b.size() - p >= 2, "truncated 16-bit field");
@@ -163,6 +165,17 @@ bool pcm_codec(std::string_view codec) {
     return codec=="sowt" || codec=="twos" || codec=="in24" || codec=="in32" || codec=="fl32" || codec=="lpcm";
 }
 
+bool mp4_brand(const std::string& brand) {
+    constexpr std::string_view brands[]{"isom","iso2","iso4","iso5","iso6","mp41","mp42","avc1","M4V "};
+    return std::ranges::find(brands,brand)!=std::end(brands);
+}
+
+void check_picture_entry(Atom& track,bool mp4) {
+    const auto codec=tag(track.one("mdia").one("minf").one("stbl").one("stsd").data,12);
+    require(codec!="avc3","This file keeps its H.264 settings inside the pictures (avc3). Export it again as standard H.264 (avc1).");
+    require(!mp4 || h26x::recognizes(codec),"An MP4 needs H.264 or H.265 pictures. Use a QuickTime MOV for other formats.");
+}
+
 TrackIndex track_type(Atom& track) {
     auto& media=track.one("mdia");
     const auto type = tag(media.one("hdlr").data,8);
@@ -299,8 +312,7 @@ std::string_view compressor_name(const Track& track) {
     return {reinterpret_cast<const char*>(entry.data()+51),entry[50]};
 }
 
-// Thin rasters code 3/4 of the picture width. Resolve gives them the full width in the sample entry
-// and 4/3 of that in ARES and tapt, so the MOV and its coding units disagree on the picture size.
+// Thin rasters code 3/4 of the labelled width. Each contradictory MOV label set needs its own proof.
 bool dnx_thin_raster(const Track& track,uint32_t cid) {
     return cid==1244 || cid==1258 || cid==1259 || cid==1260 ||
            (track.width==1440 && track.height==1080) || (track.width==960 && track.height==720);
@@ -328,8 +340,16 @@ void check_dnx_description(Track& track) {
     require(terminator,"Missing DNx sample entry terminator.");
     const bool hr=track.codec=="AVdh";
     track.picture.codec=hr ? PictureCodec::DnxHR : PictureCodec::DnxHD;
-    require(hr || !dnx_thin_raster(track,u32(dnx_extension(track,"ARES",112),8)),
+    const auto cid=hr ? 0 : u32(dnx_extension(track,"ARES",112),8);
+    const bool resolve_720p100=cid==1258;
+    require(hr || resolve_720p100 || !dnx_thin_raster(track,cid),
             "This DNxHD type stores a narrower picture. Hot/Splice doesn't support it in a MOV.");
+    if (resolve_720p100) {
+        require(track.width==1280 && track.height==720 && compressor_name(track)=="Avid DNxHD 720p 100/85/55/45 8-",
+                "This DNxHD type stores a narrower picture. The MOV doesn't have the supported Resolve 720p 100 sample entry.");
+        track.width=960;
+        track.dnx_ares_width=1706;
+    }
     require(vc3::supported_raster(track.picture.codec,track.width,track.height),"Unsupported DNx picture size.");
     allow(track.video_extensions,hr ? " ACLR ADHR colr pasp fiel clap gama mdcv clli rowb " :
                                       " ACLR APRG ARES colr pasp fiel clap gama mdcv clli ");
@@ -345,12 +365,14 @@ void check_dnx_description(Track& track) {
         const auto& aprg=dnx_extension(track,"APRG",16);
         const auto& ares=dnx_extension(track,"ARES",112);
         const auto scan=u32(aprg,8),fields=u32(ares,20);
+        const auto ares_width=resolve_720p100 ? track.dnx_ares_width : track.width;
         require(tag(aprg,0)=="APRG" && tag(aprg,4)=="0001" && (scan==1 || scan==2) && !u32(aprg,12),
                 "Invalid DNx APRG version, scan or reserved field.");
         const auto format=fields==2 ? 4u : track.height==1080 ? 5u : 6u;
         require(tag(ares,0)=="ARES" && tag(ares,4)=="0001" && (fields==1 || fields==2) &&
+                (!resolve_720p100 || fields==1) &&
                 (scan==fields || resolve_scan_label(track,scan,fields)) &&
-                u32(ares,12)==track.width && u32(ares,16)==track.height/fields && !u32(ares,24) &&
+                u32(ares,12)==ares_width && u32(ares,16)==track.height/fields && !u32(ares,24) &&
                 u32(ares,28)==format &&
                 std::all_of(ares.begin()+32,ares.end(),[](uint8_t byte){return byte==0;}),
                 "Invalid DNx ARES version, raster, fields or format for APRG scan, or nonzero reserved fields.");
@@ -373,6 +395,7 @@ void check_dnx_description(Track& track) {
                 require(data==Bytes{1,0},"DNx fiel must signal progressive scan.");
         }
         if (atom.type=="clap") {
+            require(!resolve_720p100,"The supported Resolve 720p 100 sample entry has no clean aperture extension.");
             check_clap(data,track.width,track.height);
             require(uint64_t(u32(data,0))==uint64_t(track.width)*u32(data,4) &&
                     uint64_t(u32(data,8))==uint64_t(track.height)*u32(data,12) &&
@@ -393,7 +416,9 @@ void check_dnx_description(Track& track) {
         if (atom.type=="clli") require(data.size()==4,"Invalid DNx clli extension.");
     }
     const auto [horizontal,vertical]=track.dnx_pixel_aspect;
-    require(hr || horizontal==vertical,"DNxHD pixel aspect must be square.");
+    if (resolve_720p100)
+        require(horizontal==4 && vertical==3,"The Resolve 720p 100 pixel aspect must be 4:3.");
+    else require(hr || horizontal==vertical,"DNxHD pixel aspect must be square.");
 }
 
 struct DepthLabel {
@@ -457,11 +482,24 @@ bool dnx_volume_label(const Track& track,const PictureFacts& facts,unsigned volu
 
 void read_dnx_frames(const File& file,Track& track) {
     const auto height=uint32_t(track.height)<<16;
-    require(dnx_display_width(track,track.display_width) && track.display_height==height,
-            "DNx display raster must match the coded raster and pixel aspect.");
-    for (const auto& aperture:track.apertures)
-        require(dnx_display_width(track,u32(aperture.data,4)) && u32(aperture.data,8)==height,
-                "DNx track aperture must match the coded raster and pixel aspect.");
+    if (track.dnx_ares_width) {
+        constexpr auto labelled=1280u<<16,displayed=1707u<<16;
+        require(track.display_width==labelled && track.display_height==height,
+                "The Resolve 720p 100 track size must be 1280 by 720.");
+        require(track.apertures.size()==3,"The Resolve 720p 100 track apertures are incomplete.");
+        for (const auto name:{"clef","prof","enof"}) {
+            const auto aperture=std::ranges::find(track.apertures,name,&Atom::type);
+            require(aperture!=track.apertures.end() && !aperture->extended_size && !u32(aperture->data,0) &&
+                    u32(aperture->data,4)==(std::string_view(name)=="enof" ? labelled : displayed) &&
+                    u32(aperture->data,8)==height,"The Resolve 720p 100 track apertures differ from the supported labels.");
+        }
+    } else {
+        require(dnx_display_width(track,track.display_width) && track.display_height==height,
+                "DNx display raster must match the coded raster and pixel aspect.");
+        for (const auto& aperture:track.apertures)
+            require(dnx_display_width(track,u32(aperture.data,4)) && u32(aperture.data,8)==height,
+                    "DNx track aperture must match the coded raster and pixel aspect.");
+    }
     const auto codec=track.picture.codec;
     const bool hr=codec==PictureCodec::DnxHR;
     const auto& format=hr ? dnx_extension(track,"ADHR",24) : dnx_extension(track,"ARES",112);
@@ -469,6 +507,7 @@ void read_dnx_frames(const File& file,Track& track) {
     for (const auto packet:track.frames) {
         const auto facts=vc3::read_sample(file,packet,codec,track.width,track.height,track.field_type!=0);
         require(u32(format,hr ? 4 : 8)==facts.cid,"DNx MOV compression ID (CID) disagrees with the VC-3 coding unit.");
+        require(!track.dnx_ares_width || !facts.display_width_label,"The Resolve 720p 100 coding-unit raster must be 960 by 720.");
         if (hr) {
             const auto code=u32(format,12);
             require(code>=1 && code<=3,"Invalid DNx ADHR depth.");
@@ -576,10 +615,14 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
             check_cineform_description(t);
             return;
         }
-        prores::read_description(t);
+        const bool coded=h26x::recognizes(codec);
+        if (coded) require(b.size()>=86,"The picture description is truncated.");
+        else prores::read_description(t);
         bool terminator=false;
         t.video_extensions = atoms(b,86,b.size(),0,&terminator);
-        allow(t.video_extensions," fiel colr pasp clap gama mdcv clli glbl udta meta ");
+        allow(t.video_extensions,codec=="avc1" ? " avcC fiel colr pasp clap gama mdcv clli btrt " :
+              coded ? " hvcC fiel colr pasp clap gama mdcv clli btrt " :
+                                         " fiel colr pasp clap gama mdcv clli glbl udta meta ");
         check_descriptive_atoms(t.video_extensions);
         for (auto& a : t.video_extensions) {
             if (a.type == "fiel") {
@@ -618,6 +661,7 @@ void check_description(const Bytes& b, TrackIndex kind, Track& t) {
                 }
             }
         }
+        if (coded) h26x::read_description(t);
     } else if (kind == Audio) {
         t.pcm=pcm_description(b,t.scale);
     } else {
@@ -711,23 +755,85 @@ void check_opaque_description(const Atom& entry) {
             "The track uses an external or unsupported media reference. Export a self-contained MOV.");
 }
 
-uint64_t media_start(const Bytes& bytes,uint64_t track_duration,bool allow_trim) {
+void read_edit(const Bytes& bytes,TrackIndex kind,Track& track) {
     auto list = atoms(bytes,0,bytes.size());
     require(list.size() == 1 && list.front().type == "elst", "unsupported edit list");
     const auto& entry = list.front().data;
+    // FFmpeg's timecode edit also counts the time before the first reordered picture.
+    // Its picture edit can be one tick short, which check_long_header() proves.
+    const auto fits=[&](uint64_t shown) {
+        return shown==track.display_duration || (kind==Timecode && shown>track.display_duration) ||
+               (kind==Video && track.display_duration && shown==track.display_duration-1);
+    };
     bool version0 = entry.size() == 20 && u32(entry,0) == 0 &&
-                    u32(entry,8) == track_duration && u32(entry,16) == 65536;
+                    fits(u32(entry,8)) && u32(entry,16) == 65536;
     bool version1 = entry.size() == 28 && u32(entry,0) == 0x01000000 &&
-                    u64(entry,8) == track_duration && u32(entry,24) == 65536;
+                    fits(u64(entry,8)) && u32(entry,24) == 65536;
     require((version0 || version1) && u32(entry,4) == 1,"unsupported nonidentity edit list");
     const auto first=version0 ? u32(entry,12) : u64(entry,16);
-    require(first<=(version0 ? uint64_t(INT32_MAX) : uint64_t(INT64_MAX)) && (allow_trim || !first),
+    require(first<=(version0 ? uint64_t(INT32_MAX) : uint64_t(INT64_MAX)) && (kind!=Timecode || !first),
             "unsupported nonidentity edit list");
-    return first;
+    track.media_edit=true;
+    track.media_start=first;
+    track.edit_duration=version0 ? u32(entry,8) : u64(entry,8);
+}
+
+constexpr const char* wrong_length="The track sample timing differs from its declared duration.";
+
+bool written_by_ffmpeg_812(const Atom& movie) {
+    constexpr std::string_view name="Lavf62.12.102";
+    const auto ends_with_name=[&](const Bytes& data,const Bytes& start) {
+        return data.size()==start.size()+name.size() && std::equal(start.begin(),start.end(),data.begin()) &&
+               std::equal(name.begin(),name.end(),data.begin()+std::ptrdiff_t(start.size()));
+    };
+    for (const auto& user:movie.children) {
+        if (user.type!="udta") continue;
+        for (const auto& entry:user.children) {
+            if (entry.type=="\xa9swr" && ends_with_name(entry.data,{0,uint8_t(name.size()),0x55,0xc4})) return true;
+            if (entry.type!="meta" || u32(entry.data,0)) continue;
+            for (const auto& list:atoms(entry.data,4,entry.data.size(),0,nullptr,false)) {
+                if (list.type!="ilst") continue;
+                for (const auto& item:atoms(list.data,0,list.data.size(),0,nullptr,false))
+                    if (item.type=="\xa9too" && ends_with_name(item.data,{0,0,0,uint8_t(16+name.size()),'d','a','t','a',0,0,0,1,0,0,0,0}))
+                        return true;
+            }
+        }
+    }
+    return false;
+}
+
+// FFmpeg 8.1.2 takes the media header's length from the display times. For the start it uses the smallest offset among
+// the pictures stored up to time zero instead of the first picture's, so one frame too many can be declared.
+bool declares_extra_frame(const std::vector<int64_t>& offsets,int64_t first_time,uint32_t delta) {
+    const auto first=offsets.front();
+    auto smallest=first;
+    for (size_t i=0;i<offsets.size() && int64_t(i)*delta<=first;++i) smallest=std::min(smallest,offsets[i]);
+    return first==first_time && first-smallest==int64_t(delta);
+}
+
+// The frame table and track header come from other values, so a file that lost a frame doesn't fit. The edit list is
+// right apart from its rounding, which this predicts to the tick.
+void check_long_header(const Movie& movie) {
+    const auto& picture=movie.tracks[Video];
+    const auto& clock=movie.tracks[Timecode];
+    const bool short_edit=picture.media_edit && picture.edit_duration!=picture.display_duration;
+    if (!picture.overstated && !clock.overstated) {
+        require(!short_edit,"unsupported nonidentity edit list");
+        return;
+    }
+    require(picture.coded && picture.overstated==picture.delta && picture.media_edit && !picture.media_start &&
+            (!clock.overstated || (clock.scale==picture.scale && clock.overstated==picture.overstated)) &&
+            written_by_ffmpeg_812(movie.metadata),wrong_length);
+    const auto shown=[&](uint64_t ticks) {
+        return ticks/picture.scale*movie.movie_scale+(ticks%picture.scale*movie.movie_scale+picture.scale-1)/picture.scale;
+    };
+    require(declares_extra_frame(picture.coded->offsets,picture.coded->first_time,picture.delta) &&
+            picture.display_duration==shown(picture.duration) &&
+            picture.edit_duration==shown(picture.duration+picture.delta)-shown(picture.delta),wrong_length);
 }
 
 Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
-                  uint32_t movie_scale, const std::vector<Span>& media) {
+                  uint32_t movie_scale, const std::vector<Span>& media, bool mp4) {
     // QuickTime's load settings are a preloading hint.
     allow(track.children," tkhd tref edts mdia udta meta tapt load ");
     check_descriptive_atoms(track.children);
@@ -735,7 +841,8 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     const auto tkhd_extra=header_extension(tkhd,84);
     const auto display_duration=duration_at(tkhd,20,tkhd_extra);
     // Resolve rounds sound up to the next movie clock tick and the movie duration down.
-    const uint64_t rounding=kind==Audio && movie_duration<uint64_t(INT64_MAX);
+    // Its AAC sound also keeps the padding in the last block. That track is copied with its own header.
+    const uint64_t rounding=movie_duration>uint64_t(INT64_MAX)-movie_scale ? 0 : kind==Audio ? 1 : kind==Opaque ? movie_scale/4 : 0;
     if (display_duration>movie_duration+rounding) {
         const char* names[]{"picture","sound","timecode","extra"};
         throw std::runtime_error(std::string("The ")+names[kind]+" track runs past the end of the movie. "
@@ -748,6 +855,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     unity_matrix(tkhd,40+tkhd_extra);
     Track t;
     t.kind=kind;
+    t.mp4=mp4;
     t.display_duration=display_duration;
     t.display_width = u32(tkhd,76+tkhd_extra);
     t.display_height = u32(tkhd,80+tkhd_extra);
@@ -777,10 +885,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     t.duration = duration_at(mdhd,16,mdhd_extra);
     require(t.scale && t.scale<=INT32_MAX && t.duration<=uint64_t(INT64_MAX),"The track uses an unsupported timescale or duration.");
     for (auto& a : track.children) {
-        if (a.type == "edts" && kind!=Opaque) {
-            t.media_edit=true;
-            t.media_start=media_start(a.data,display_duration,kind!=Timecode);
-        }
+        if (a.type == "edts" && kind!=Opaque) read_edit(a.data,kind,t);
         if (a.type != "tapt") continue;
         require(kind == Video,"tapt aperture requires video");
         t.apertures = atoms(a.data,0,a.data.size());
@@ -801,13 +906,15 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         allow(minf.children," smhd hdlr dinf stbl ");
         box(minf.one("smhd").data,8);
     } else if (kind==Timecode) {
-        allow(minf.children," gmhd hdlr dinf stbl ");
-        auto& gmhd = minf.one("gmhd");
-        allow(gmhd.children," gmin text tmcd ");
-        auto& settings = gmhd.one("tmcd").data;
-        auto tcmi = atoms(settings,0,settings.size());
-        allow(tcmi," tcmi ");
-        require(tcmi.size() == 1, "missing timecode media information");
+        allow(minf.children,mp4 ? " gmhd nmhd hdlr dinf stbl " : " gmhd hdlr dinf stbl ");
+        if (!mp4 || std::ranges::find(minf.children,"nmhd",&Atom::type)==minf.children.end()) {
+            auto& gmhd = minf.one("gmhd");
+            allow(gmhd.children," gmin text tmcd ");
+            auto& settings = gmhd.one("tmcd").data;
+            auto tcmi = atoms(settings,0,settings.size());
+            allow(tcmi," tcmi ");
+            require(tcmi.size() == 1, "missing timecode media information");
+        }
     } else {
         allow(minf.children," smhd nmhd gmhd hdlr dinf stbl ");
     }
@@ -834,6 +941,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
     }
     // The picture format is known only after the sample description is read.
     allow(tbl.children,kind==Opaque ? " stsd stts stsc stsz stco co64 stss ctts sdtp sgpd sbgp " :
+                        t.coded ? " stsd stts stsc stsz stco co64 stss ctts sdtp cslg sgpd sbgp " :
                         kind==Video && !t.picture.is_prores() ? " stsd stts stsc stsz stco co64 stss ctts sdtp " :
                                       " stsd stts stsc stsz stco co64 stss ctts ");
     for (const auto& aperture:t.apertures)
@@ -851,14 +959,30 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
         const size_t offset=8+size_t(i)*8;
         const auto samples=u32(ts,offset), ticks=u32(ts,offset+4);
         const auto run_ticks=uint64_t(samples)*ticks;
-        require(kind==Opaque || ticks==t.delta,
+        // AVFoundation can round just the duration of its last stored sample. That changes
+        // the end of the track, while all decode and presentation starts stay on the frame grid.
+        const bool rounded_tail=t.picture.codec==PictureCodec::H265 && !mp4 && timing_runs==2 &&
+            i==1 && samples==1 && ticks>t.delta && uint64_t(ticks-t.delta)*1000<t.scale &&
+            std::ranges::any_of(tbl.children,[](const Atom& atom) { return atom.type=="sgpd"; });
+        require(kind==Opaque || ticks==t.delta || rounded_tail,
                 "The track timing varies. Export at a constant frame or sample rate.");
         require(samples && (ticks || kind==Opaque) && samples<=UINT32_MAX-t.samples &&
                 run_ticks<=t.duration-sample_ticks,"The track sample timing exceeds its declared duration.");
         t.samples+=samples;
         sample_ticks+=run_ticks;
     }
-    require(sample_ticks==t.duration,"The track sample timing differs from its declared duration.");
+    if (t.coded || kind==Timecode) {
+        t.overstated=t.duration-sample_ticks;
+        t.duration=sample_ticks;
+    }
+    require(sample_ticks==t.duration,wrong_length);
+    if (t.coded) {
+        // Bounds the tables by the file's real size.
+        uint64_t media_bytes=0;
+        for (const auto span:media) media_bytes+=span.size;
+        require(t.samples<=media_bytes/min_coded_sample,"invalid sample sizes");
+        h26x::read_tables(tbl,t,!mp4);
+    }
     require(kind==Opaque || (t.delta && t.media_start%t.delta==0),
             "The edit list cuts through a sample. Export with a frame-aligned start.");
     require(kind==Opaque || (t.media_start<t.duration &&
@@ -866,7 +990,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
             "The track header duration differs from its sample timing. Export a new master with consistent timing.");
     if (kind==Video && t.media_edit) {
         const auto after_last_picture_start=t.duration-t.media_start-t.delta+1;
-        require(reaches(display_duration,movie_scale,after_last_picture_start,t.scale),
+        require(reaches(t.edit_duration,movie_scale,after_last_picture_start,t.scale),
                 "The picture edit list can hide trailing frames. Export a clip with no hidden trailing pictures.");
     }
     if (kind == Audio) require(t.delta == 1,"The PCM track needs one sample per tick at its sample rate.");
@@ -930,8 +1054,8 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
             for (uint32_t i = 0; i < count; ++i) {
                 uint32_t size = fixed ? fixed : u32(sz,12+size_t(sample+i)*4);
                 if (kind==Video) {
-                    require(size >= 36 && size <= std::min(max_video_sample,mdat.offset+mdat.size-start-length),
-                            t.picture.is_dnx() ? "invalid DNx sample extent" :
+                    require(size >= (t.coded ? min_coded_sample : 36) && size <= std::min(max_video_sample,mdat.offset+mdat.size-start-length),
+                            t.picture.is_dnx() ? "invalid DNx sample extent" : t.coded ? "invalid coded picture extent" :
                             t.picture.is_cineform() ? "invalid CineForm sample extent" : "invalid ProRes sample extent");
                     t.frames.push_back({start+length,size});
                 } else require(size<=mdat.offset+mdat.size-start-length,"An untouched sample extends outside the media data.");
@@ -954,6 +1078,7 @@ Track parse_track(Atom& track, TrackIndex kind, uint64_t movie_duration,
             }
             continue;
         }
+        if (t.coded) break; // read_tables() has checked them
         if (a.type=="sdtp") {
             // One value for every picture, with no dependency on others, stays true after a replacement.
             require(a.data.size()==4+uint64_t(t.samples) && !u32(a.data,0) && (a.data[4]>>4&3)!=1 &&
@@ -1023,7 +1148,7 @@ Bytes Atom::encode() const {
 Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice_phase phase) : file(input) {
     if (mxf::detects(file)) {
 #ifdef HOTSPLICE_MXF_WRITE
-        load_mxf(callbacks,phase);
+        load_mxf(callbacks,phase,use);
         require(use!=MovieUse::AudioDonor || tracks[Audio].id,"The donor has no supported linear PCM track. Export the patch as PCM audio.");
         return;
 #else
@@ -1032,6 +1157,7 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
     }
     std::vector<Span> media;
     uint64_t metadata_bytes=0;
+    bool mp4=false;
     for (uint64_t pos = 0; pos < file.size();) {
         auto head = file.read(pos,8);
         uint64_t size = u32(head,0);
@@ -1049,11 +1175,21 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
             require(size > header && media.size()<max_media_boxes, "invalid media box");
             media.push_back({pos+header,size-header});
         } else if (type == "ftyp") {
-            require(pos == 0 && (size == 20 || size == 32) && header == 8, "unsupported QuickTime brand");
+            require(pos == 0 && size >= 16 && size <= 256 && header == 8, "unsupported QuickTime brand");
             ftyp = file.read(pos,size);
+            mp4 = mp4_brand(tag(ftyp,8));
             // QuickTime's own writer leaves three empty brands after its name.
-            require(tag(ftyp,8) == "qt  " && tag(ftyp,16) == "qt  " &&
-                    std::all_of(ftyp.begin()+20,ftyp.end(),[](uint8_t byte) { return !byte; }), "expected QuickTime MOV");
+            require(mp4 || size == 20 || size == 32, "unsupported QuickTime brand");
+            require(mp4 || (tag(ftyp,8) == "qt  " && tag(ftyp,16) == "qt  " &&
+                    std::all_of(ftyp.begin()+20,ftyp.end(),[](uint8_t byte) { return !byte; })), "expected QuickTime MOV");
+        } else if (type == "uuid" && mp4) {
+            constexpr uint8_t adobe_xmp[]{0xbe,0x7a,0xcf,0xcb,0x97,0xa9,0x42,0xe8,0x9c,0x71,0x99,0x94,0x91,0xe3,0xaf,0xac};
+            require(header==8 && size>=24 && size<=max_metadata-metadata_bytes && xmp.empty(),"invalid uuid extent");
+            metadata_bytes+=size;
+            xmp=file.read(pos,size);
+            // Others can hold offsets or signatures that a replacement would break, such as Content Credentials.
+            require(std::equal(std::begin(adobe_xmp),std::end(adobe_xmp),xmp.begin()+8),
+                    "This MP4 holds private data, such as Content Credentials, that a replacement could make wrong. Export it again without that data.");
         } else if (type == "moov" || type == "meta") {
             require(size <= max_metadata-metadata_bytes, "metadata size limit");
             metadata_bytes+=size;
@@ -1068,13 +1204,15 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
                 check_meta(Bytes(file_meta.begin()+header,file_meta.end()));
             }
         } else {
+            require(type != "moof" && type != "styp" && type != "sidx",
+                    "This is a fragmented movie. Export it again as a standard MOV or MP4.");
             require(type == "wide" || type == "free" || type == "skip", "unsupported top-level atom " + printable(type));
         }
         pos += size;
     }
     // A movie from before the ftyp box has no brand. Its index still has to be QuickTime.
     require(!media.empty() && !metadata.type.empty(), "missing movie atoms");
-    allow(metadata.children," mvhd trak udta meta ",true);
+    allow(metadata.children,mp4 ? " mvhd trak udta meta iods " : " mvhd trak udta meta ",true);
     require(std::count_if(metadata.children.begin(),metadata.children.end(),[](const Atom& atom) {
         return atom.type=="trak";
     })<=max_tracks,"The movie has more than 1000 tracks. Export a master with fewer tracks.");
@@ -1089,6 +1227,7 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
     uint32_t requested_timecode=0;
     for (auto& atom:metadata.children) {
         if (atom.type=="trak" && track_type(atom)==Video) {
+            check_picture_entry(atom,mp4);
             requested_timecode=timecode_reference(atom);
             break;
         }
@@ -1110,7 +1249,7 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
             tracks.emplace_back();
             links.push_back(0);
         }
-        auto parsed=parse_track(a,kind,duration,movie_scale,media);
+        auto parsed=parse_track(a,kind,duration,movie_scale,media,mp4);
         require(std::none_of(tracks.begin(),tracks.end(),[&](const Track& track) {
             return track.id==parsed.id;
         }),"duplicate track ID");
@@ -1119,10 +1258,12 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
         if (kind!=Opaque) links[index]=timecode_reference(a);
         require(kind!=Timecode || !links[index],"unsupported timecode linkage");
     }
+    check_long_header(*this);
     auto& v = tracks[Video];
     const auto& t = tracks[Timecode];
     if (use==MovieUse::AudioDonor) {
         require(!v.picture.is_cineform(),"A CineForm MOV is unqualified as a PCM donor. Export the patch as PCM audio.");
+        require(!v.coded,"An H.264 or H.265 movie is unqualified as a PCM donor. Export the patch as PCM audio.");
         require(!v.picture.is_dnx(),"A DNx MOV is unqualified as a PCM donor. Export the patch as PCM audio.");
         require(tracks[Audio].id,"The donor has no supported linear PCM track. Export the patch as PCM audio.");
     } else if (use==MovieUse::Inspect)
@@ -1163,7 +1304,8 @@ Movie::Movie(const File& input,const Callbacks& callbacks,MovieUse use,hotsplice
                     return coded(u32(aperture.data,4),u32(aperture.data,8));
                 }),"CineForm requires the coded display raster and matching track apertures.");
         cfhd::read_frames(file,v,callbacks,phase);
-    } else if (v.id) prores::read_frames(file,v);
+    } else if (v.coded) h26x::read_pictures(file,v,callbacks,phase);
+    else if (v.id) prores::read_frames(file,v);
 }
 
 bool is_numeric_color(const Bytes& data) {
@@ -1311,8 +1453,8 @@ ClipTags clip_tags(const Movie& movie) {
 }
 
 #ifdef HOTSPLICE_MXF_WRITE
-void Movie::load_mxf(const Callbacks& callbacks,hotsplice_phase phase) {
-    auto document=mxf::read_document(file,callbacks,phase);
+void Movie::load_mxf(const Callbacks& callbacks,hotsplice_phase phase,MovieUse use) {
+    auto document=mxf::read_document(file,callbacks,phase,use==MovieUse::AudioMaster);
     const std::string_view wrapper=document->clip_wrapped ? "MXF OP-Atom" : "MXF OP1a";
     uint32_t id=0;
     const auto add=[&](Track track,size_t index) {
@@ -1462,14 +1604,15 @@ static void check_color_model(const Track& master,const Track& donor) {
 void check_video_compatibility(const Movie& master,const Movie& donor) {
     const auto& m = master.tracks[Video];
     const auto& d = donor.tracks[Video];
-    if (bool(master.mxf)!=bool(donor.mxf))
+    if (bool(master.mxf)!=bool(donor.mxf) || m.mp4!=d.mp4)
         throw CompatibilityFailure("container_mismatch","The master and fix use different containers. Export the fix in the master's container.");
     if (m.picture.codec!=d.picture.codec)
         throw CompatibilityFailure("picture_codec_mismatch","The master and donor picture codec mappings differ.");
     if (uint64_t(m.delta)*d.scale!=uint64_t(d.delta)*m.scale)
         throw CompatibilityFailure("picture_rate_mismatch",m.picture.is_dnx() ?
                                    "incompatible DNx video timing" : m.picture.is_cineform() ?
-                                   "incompatible CineForm video timing" : "incompatible ProRes video timing");
+                                   "incompatible CineForm video timing" : m.coded ?
+                                   "incompatible coded video timing" : "incompatible ProRes video timing");
     if (master.mxf) {
         if (m.wrapper!=d.wrapper)
             throw CompatibilityFailure("container_mismatch","The MXF wrapping differs. Export the fix with the master settings.");
@@ -1480,7 +1623,12 @@ void check_video_compatibility(const Movie& master,const Movie& donor) {
             throw CompatibilityFailure("picture_bitstream_mismatch","The MXF picture profile, scan, depth, colour or sample size differs. Match the master.");
         if (m.description!=d.description)
             throw CompatibilityFailure("picture_description_mismatch",
-                                       "The MXF picture descriptors differ. Export the fix with the master settings and writer.");
+                                       mxf::descriptor_difference(m.description,d.description)+" Export the fix with the master settings and writer.");
+        if (m.picture.codec==PictureCodec::AvcIntra && m.coded->syntax.name!=d.coded->syntax.name)
+            throw CompatibilityFailure("picture_bitstream_mismatch","The AVC-Intra classes differ. Export the fix with the master's class.");
+        if (m.coded && m.coded->syntax.decoder_settings!=d.coded->syntax.decoder_settings)
+            throw CompatibilityFailure("picture_configuration_mismatch","The "+std::string(m.coded->syntax.name)+
+                                       " encoder settings stored in the pictures differ. Export the fix with the master's encoder and settings.");
         return;
     }
     if (m.picture.is_dnx()) {
@@ -1518,6 +1666,21 @@ void check_video_compatibility(const Movie& master,const Movie& donor) {
                                        "CineForm sample entries differ. Match export settings and writer.");
         return;
     }
+    if (m.coded) {
+        h26x::check_compatible(m,d);
+        check_color_settings(m,d);
+        for (const auto field:{"fiel","pasp","clap"}) {
+            const auto *wanted=find_extension(m,field),*actual=find_extension(d,field);
+            if (!wanted!=!actual || (wanted && wanted->data!=actual->data))
+                throw CompatibilityFailure("picture_metadata_mismatch","The picture setting "+std::string(field)+" differs.");
+        }
+        if (m.display_width!=d.display_width || m.display_height!=d.display_height ||
+            !std::equal(m.apertures.begin(),m.apertures.end(),d.apertures.begin(),d.apertures.end(),[](const Atom& lhs,const Atom& rhs) {
+                return lhs.type==rhs.type && lhs.data==rhs.data;
+            }))
+            throw CompatibilityFailure("picture_geometry_mismatch","The display size differs.");
+        return;
+    }
     if (!prores::compatible_header(m,d))
         throw CompatibilityFailure("picture_description_mismatch","incompatible ProRes video description header");
     const auto compare = [](const std::vector<Atom>& lhs,const std::vector<Atom>& rhs,
@@ -1540,9 +1703,29 @@ void check_video_compatibility(const Movie& master,const Movie& donor) {
         throw CompatibilityFailure("picture_bitstream_mismatch","incompatible ProRes bitstream color or format. Match the master's encoded color and picture settings.");
 }
 
+namespace {
+void write_length(Bytes& header,size_t at,bool wide,uint64_t length) {
+    for (size_t i=wide ? 8 : 4;i--;length>>=8) header.at(at+i)=uint8_t(length);
+}
+
+// States the lengths that the frame table gives, without FFmpeg 8.1.2's extra frame.
+void correct_lengths(Atom& track,const Track& entry) {
+    auto& media=track.one("mdia").one("mdhd").data;
+    const bool wide=header_extension(media,24)!=0;
+    write_length(media,wide ? 24 : 16,wide,entry.duration);
+    if (entry.kind!=Video) return;
+    auto& edits=track.one("edts").data;
+    const auto entry_size=atoms(edits,0,edits.size()).front().data.size();
+    write_length(edits,edits.size()-entry_size+8,entry_size==28,entry.display_duration);
+}
+}
+
 Atom Movie::mapped_metadata(const std::vector<std::vector<uint64_t>>& offsets,
-                            const std::vector<uint32_t>& video_sizes) const {
+                            const std::vector<uint32_t>& video_sizes,const h26x::Timing* timing) const {
     Atom result = metadata;
+    const auto& video=tracks[Video];
+    // New first pictures can take away the only order that explains the extra frame.
+    const bool corrected=timing && video.overstated && !declares_extra_frame(timing->offsets,video.coded->first_time,video.delta);
     for (auto& track : result.children) {
         if (track.type != "trak") continue;
         auto id=track_id(track);
@@ -1550,6 +1733,8 @@ Atom Movie::mapped_metadata(const std::vector<std::vector<uint64_t>>& offsets,
         require(entry!=tracks.end(),"missing track mapping");
         const auto& mapped=offsets.at(size_t(entry-tracks.begin()));
         auto& tbl = table(track);
+        if (corrected && (entry->kind==Video || entry->kind==Timecode)) correct_lengths(track,*entry);
+        if (entry->kind==Video && timing) h26x::write_timing(tbl.children,*entry,*timing);
         for (auto& atom : tbl.children) {
             if (atom.type == "stco" || atom.type == "co64") {
                 atom.type = "co64";

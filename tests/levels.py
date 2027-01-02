@@ -10,11 +10,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import pty
 import select
 import subprocess
 import sys
 import time
+
+if os.name != "nt":
+    import pty
 
 STOP, PASS, NOTE = "stop", "pass", "note"
 RGB = "format=gbrp12le,lutrgb=r='{0}':g='{0}':b='{0}',format=yuv422p10le"
@@ -76,6 +78,7 @@ def answer(binary, master, fix, output, at=2):
     status, reply = cli(binary, *edit, "--dry-run", output)
     assert status == 0, reply
     preview = reply["result"]
+    assert "levels_note_code" not in preview, preview
     status, reply = cli(binary, *edit, output)
     if "levels_warning" not in preview:
         assert status == 0 and output.exists(), reply
@@ -246,7 +249,10 @@ def special(options, scene, other):
     status, reply = cli(binary, "apply", plan, output)
     assert status == 3 and "levels_warning" in reply["result"] and not output.exists(), reply
 
-    prompts(binary, good, fix, output)
+    if os.name == "nt":
+        print("NOT EXERCISED: levels prompts need a POSIX pseudo-terminal", flush=True)
+    else:
+        prompts(binary, good, fix, output)
     agent(binary, work, good, fix, scene)
 
     # Nothing passes without a decode.

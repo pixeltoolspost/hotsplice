@@ -2,20 +2,32 @@
 
 For independent delivery checks, see [MOV conformance checks](QC-CONFORMANCE.md).
 
-Hot/Splice writes a new file and checks it before it gets its final name. It copies the compressed frames using the movie's own list of where they're stored, then reads the result back with FFmpeg and compares it with your files.
+Hot/Splice writes a new file and checks it before it gets its final name. It compares the compressed picture samples and supported retained media with the intended sources.
 
-| Check | Default seam decode | Full decode |
+**Coded picture checks.** For H.264, H.265, XDCAM, AVC-Intra and JPEG 2000, the default checks compare coded pictures and supported timing, layout and metadata. They do not decode the pictures or measure their levels. A master or fix that was already damaged can pass. Where supported, [`--picture-check`](#check-the-pictures-with-another-decoder) compares decoded pictures using a separate decoder. D-10/IMX and UHD AVC picture repairs require the FFmpeg check. A decoder can miss damage too.
+
+**Decoded picture checks.** For ProRes, DNx and CineForm, the table shows what Hot/Splice compares by default and with `--full-decode`.
+
+| Check | Default seam decode | `--full-decode` |
 | --- | --- | --- |
 | Compressed picture bytes, timing and packet flags against the intended source | Every stored frame | Every stored frame |
 | Displayed range and supported edit timing | Checked | Checked |
 | Retained PCM samples, other supported track samples, timecode and metadata | Checked | Checked |
 | Decoded pictures and active planes, including alpha where present | Fix plus the nearest master picture on either side, where present | Every displayed picture |
 
+Some XDCAM files hold a timecode inside every picture. There the new pictures have five bytes from the master, and the check compares those with the master and all the others with the fix. See [what changes](MXF.md#timecode-inside-every-picture).
+
 Two separate readers check each MOV repair. The second one reads the finished file and both sources again and works out the result from the frames and samples you asked for. It doesn't use the writer's copy list or sample positions. It checks every sound sample on a repaired track, compares other sound, timecode and data tracks with the master, and refuses a new picture repair that contains media its index doesn't use.
 
-Before a picture repair is written, a separate check compares the levels of the fix with the master. It stops when the fix looks like it was exported at the wrong data levels, or is much lighter or darker. If a sampled picture can't be decoded, nothing is written. See [what it catches and what it can miss](MATCH-YOUR-EXPORT.md#data-levels).
+Before a supported decoded picture repair is written, a separate levels check examines every inserted picture for fixes of up to 100 frames. Longer fixes use a sample unless you add `--all-levels`. An unexpected difference can stop the repair. See [what it catches and what it can miss](MATCH-YOUR-EXPORT.md#data-levels).
 
-Use `--full-decode` when you want all pictures decoded and compared. Both modes always compare the compressed picture bytes. Verification confirms that the donor was copied as intended. It can't tell you that the fix is right or that the file meets a delivery spec. A donor with visible damage can still decode and pass verification. Watch the actual cut, confirm the content matches the intended correction and run any delivery checks your client requires.
+For the decoded formats, use `--full-decode` to compare every displayed picture. Both modes compare the compressed picture bytes. Verification confirms what was copied. Watch the actual cut, confirm the content matches the intended correction and run any delivery checks your client requires.
+
+## 0.11.0 test coverage
+
+Generated H.265 repairs exercised open and closed joins, including refusals for incomplete donor pictures and conflicting picture order. VideoToolbox tests report partial and whole-file MOV and MP4 repairs separately. The AVFoundation sync-group test reports each restart type it exercised.
+
+Generated CineForm MOV tests covered picture and PCM repairs. Real CineForm exports from editing apps were not retested in final qualification. Check your export and watch the joins in your own editing and QC tools.
 
 ## Verify a PCM repair
 
@@ -35,14 +47,37 @@ Listen at both joins.
 
 ## Keep a picture repair report
 
-After preparing `patch.json` with `plan`, use a fresh movie and report filename.
+For a supported decoded picture repair, prepare `patch.json` with `plan` and use fresh movie and report filenames. For a coded picture repair, omit `--full-decode` to use the coded checks.
 
 ```sh
 hotsplice --json apply --full-decode patch.json delivery.mov > delivery-report.json
 hotsplice --json verify --full-decode patch.json delivery.mov
 ```
 
+Run delivery QC on the repaired file and generate a fresh checksum if your delivery requires one. Earlier QC results and any sidecar checksum describe the original file.
+
 The apply result includes the verification mode, number of decoded frame pairs, elapsed phase timings and byte counts. Nothing is added to the movie to credit Hot/Splice. Keep the plan and both source files to repeat the check later.
+
+## Verify restored archive copies
+
+Before archiving, save the unchanged plan and record SHA-256 checksums of the plan file and the verified output in a separate trusted record. On macOS you can use `shasum -a 256 patch.json delivery.mov`, on Linux `sha256sum patch.json delivery.mov`, or on Windows `Get-FileHash patch.json,delivery.mov` in PowerShell. Keep the original master, donors and any linked MXF sound files.
+
+After a restore, use the original checksums from that record and the path to the finished movie copy. If the master and donors are still at the saved paths, omit `--source-map`.
+
+```sh
+hotsplice --json verify --archive PLAN_SHA256 OUTPUT_SHA256 --source-map restored.json patch.json restored/delivery.mov
+```
+
+`restored.json` is an object with keys exactly as recorded in the plan. Values are the restored paths, absolute or relative to your current folder.
+
+```json
+{
+  "/old/jobs/master.mov": "/restore/jobs/master.mov",
+  "/old/jobs/fix.mov": "/restore/jobs/fix.mov"
+}
+```
+
+Hot/Splice checks the plan's exact bytes, checks the full SHA-256 and size of every source and the finished movie, and runs the usual media verification. Include `--picture-check ffmpeg` for saved D-10/IMX and UHD AVC picture repairs. A saved PSE reset is verified against the restored movie's metadata. Hot/Splice never runs a PSE test. Preserve linked OP-Atom MXF sound filenames beside the restored master. The JSON `archive_verification` result lists the resolved source paths and the verified output identity. Archive verification works by file contents and reports extended attributes and native file flags as unchecked. Use normal `verify` to check extended attributes. `apply` still requires the original source paths and filesystem identities.
 
 ## File attributes
 
@@ -104,6 +139,13 @@ exception. Resolve's `Avid DNxHD` 1080i files say progressive in APRG and two
 fields in ARES. Both field units are required in every sample and the decoder
 must report interlaced pictures. When a fiel box is present, it must declare
 top-field-first. Field parity in both units is checked either way.
+
+Resolve 720p 100 MOV is a separate case. For CID 1258 the coding units must be
+960 × 720. The tested MOV labels are 1280 × 720 in the sample entry, track
+header and encoded aperture, 1706 × 720 in ARES, 1707 × 720 in the clean and
+production apertures, and 4:3 pixel aspect. The fix must match the master's
+labels. Verification checks the copied labels and compares decoded 960 × 720
+pictures. This test did not include reimport into Resolve.
 
 VC-3 header offsets 0x08–0x17, 0x1c, 0x1f–0x20, 0x22–0x27, 0x2d–0x169 and
 0x16e–0x16f are unchecked. Master and donor headers can differ at these offsets.
@@ -169,6 +211,46 @@ cases mark FFmpeg's 10-bit HQX and 444 pictures as 12-bit. Both depths share the
 same entropy coding, so the decoder reads them as valid 12-bit pictures.
 `--resolve-fixtures` takes a directory of retained Resolve exports.
 
+## H.264 and H.265
+
+Hot/Splice has no decoder for H.264 or H.265. It proves these repairs from the stored pictures:
+
+- The stored picture data outside the range comes from the master, and the picture data inside it comes from the fix. At an open H.265 join, only the type field in each slice header of the restart picture can change.
+- Each joined run begins at a proven restart point and contains the reference pictures it needs.
+- The check compares decoder settings and checks the selected runs for reference and picture-order conflicts. It refuses selected donor pictures when it detects missing slices.
+- The new sample timing and order match the requested display positions, including at H.265 joins where the stored order changes.
+- The new keyframe index points to samples the coded headers identify as usable entry points.
+
+Two separate readers check the new file. The second reads the finished file and both sources again without using the writer's copy list.
+
+Completed H.264 and H.265 picture operations report `"verification": "coded-pictures"` and `"decoded_frames": 0` for the built-in check. A master or a fix that was already damaged can pass. Play both cuts before you deliver the file.
+
+### Check the pictures with another decoder
+
+Add `--picture-check` to have a decoder that's already on your computer look at every picture:
+
+```sh
+hotsplice -i master.mp4 -patch fix.mp4 -at 48 --picture-check ffmpeg corrected.mp4
+```
+
+| Choice | What it uses |
+| --- | --- |
+| `apple` | The decoder in macOS, for 8-bit and 10-bit pictures |
+| `ffmpeg` | The first FFmpeg on your PATH, version 6 or later |
+| A full path | The FFmpeg program at that path |
+
+Hot/Splice doesn't include either decoder. It runs the one you choose on the master, the fix and the new movie, then compares every picture. Expect it to take about as long as decoding all three files. It works with `splice`, `splice-many`, `apply`, `verify` and `batch`.
+
+The check comes after the other checks and can't replace them. If the decoder isn't there or can't read the format, Hot/Splice says so and doesn't start. If a picture is different, missing or shown at the wrong time, or the decoder reports an error, the job fails and no new movie is saved. The same happens if the decoder shows more pictures than the file holds, goes 10 minutes without showing another one, or is still running 10 seconds after it closes its output.
+
+Completed H.264 and H.265 picture operations report `picture_check`. It says `checked`, with the decoder, its version and the number of pictures, or `not_checked`. A preview with `--picture-check` can say `requested`. Without the check, Hot/Splice also prints `Picture check: not done. No decoder has looked at these pictures.` A damaged fix that decodes without an error can still pass, so play both cuts.
+
+`tests/h26x_splice.py` decodes repaired files with FFmpeg's own decoder, and with Apple's on a Mac. Both are separate from Hot/Splice. It compares every decoded picture with the master and the fix, then jumps to frames inside the new groups and compares those too. `tests/h26x_damage.py` damages headers and tables, then decodes every file that Hot/Splice still accepted. If only the new file changes from one decode to the next, it reports that separately and fails, so someone can look at the files. Add `--codec h265` to either one for H.265. `tests/picture_check.py` gives the picture check wrong, missing and failed pictures from both decoders, and a decoder that never stops, and confirms that no movie is saved.
+
+```sh
+python3 tests/h26x_splice.py /path/to/hotsplice /path/to/new-test-directory
+```
+
 ## HDR10
 
 `python3 tests/hdr10.py /path/to/hotsplice /path/to/new-test-directory` repairs
@@ -182,11 +264,13 @@ so the test sets the Rec.2020 code in each picture, as Resolve does.
 
 ## MXF
 
-An MXF repair is written once from start to end and checked before it gets its final name. Hot/Splice compares every kept byte with the master and decodes the pictures around the fix, or every picture with `--full-decode`. The check uses separate code from the MXF reader and writer. It can't tell you how another application reads the file, so open the new MXF in the system that will receive it. See [MXF masters](MXF.md#before-delivery).
+[XDCAM](MXF.md#xdcam), [AVC-Intra](MXF.md#avc-intra) and [JPEG 2000](MXF.md#jpeg-2000) pictures aren't decoded. For XDCAM, the finished file check reads the start of every picture again with its own code, and proves that the index sends a player to the right place for each frame. For AVC-Intra, it checks that each new picture holds the decoder settings that the old one did. The report says `"verification": "coded-pictures"`. [D-10/IMX](MXF.md#d-10-picture-and-sound) and [UHD AVC](MXF.md#uhd-avc-intra-and-xavc-i) picture repairs also require a successful FFmpeg picture check. `tests/mxf_coded.py` decodes repaired files with FFmpeg, jumps to frames beside both cuts, compares the files with bmx's own reader and damages masters and finished files.
+
+An MXF repair is written once from start to end and checked before it gets its final name. Hot/Splice compares retained media with the master. For supported ProRes and DNx picture repairs it also decodes the pictures around the fix by default, or every picture with `--full-decode`. Coded MXF picture repairs use the checks above and refuse `--full-decode`. The check uses separate code from the MXF reader and writer. It can't tell you how another application reads the file, so open the new MXF in the system that will receive it. See [MXF masters](MXF.md#before-delivery).
 
 ## CineForm MOV
 
-CineForm MOV picture replacement covers the
+CineForm MOV repair covers the
 [files listed in Formats](FORMATS.md#cineform-mov). Two encoders write them:
 GoPro's, which editing apps use, and FFmpeg's. They order and size their packets
 differently, so each has its own rules, and a fix must come from the same encoder
@@ -206,6 +290,15 @@ Variable packet lengths are supported within a raster-specific bound. The new fi
 retains the master's supported tracks and identity. Both verification modes compare
 source packet bytes and FFmpeg's decoded native planes over their respective
 windows, including the native RGB and alpha planes where present.
+
+A PCM fix on a CineForm master writes a file of the same size and keeps every
+compressed picture. The tests cover 10-bit YCbCr, 12-bit RGB and 12-bit RGBA from
+720 × 576 through 3840 × 2160, at 23.976, 24, 25, 29.97 drop-frame and 50 fps. They
+compare the whole output, byte for byte, with a movie patched by a separate
+program, and every decoded picture with the master. For fades, only the chosen
+samples on the chosen channel may change. Each combination also gets a list with
+two picture fixes and two sound fixes, checked packet by packet, picture by
+picture and sample by sample.
 
 The parser reads the CineForm frame counter without checking its value.
 After a splice, donor counters can appear mid-stream. Verification compares
@@ -238,5 +331,5 @@ those values are clipped to zero. Decoded comparison therefore cannot
 distinguish alpha values in that range. The packet byte comparison does.
 
 Unsupported rasters or pixel formats, interlace, stereo, protected pictures,
-multi-frame GOPs and PCM replacement involving CineForm aren't supported. GoPro and CineForm identify the codec and are
+multi-frame GOPs and CineForm MOVs as the source of a sound fix aren't supported. GoPro and CineForm identify the codec and are
 trademarks of GoPro, Inc.

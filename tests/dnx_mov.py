@@ -30,7 +30,7 @@ def call(*args, refuses=None):
     result = subprocess.run(command, capture_output=True, timeout=240)
     error = result.stderr.decode(errors="replace")
     if refuses is not None:
-        assert result.returncode and (refuses in error or refuses.encode() in result.stdout), (
+        assert 0 < result.returncode < 0xC0000000 and (refuses in error or refuses.encode() in result.stdout), (
             command, result.returncode, error, result.stdout)
     else:
         assert not result.returncode, (command, result.returncode, error)
@@ -912,13 +912,76 @@ def genuine_hqx12(binary, work, source):
     print("PASS genuine 12-bit HQX as delivered", flush=True)
 
 
+def resolve_720p100(binary, work, source, name):
+    before = file_hash(source)
+    picture = json.loads(cli(binary, "--json", "inspect", source))["result"]["picture"]
+    assert (picture["cid"], picture["width"], picture["height"], picture["bit_depth"]) == (1258, 960, 720, 8), picture
+    assert (picture["pixel_aspect_numerator"], picture["pixel_aspect_denominator"]) == (4, 3), picture
+    packets = probe(source, stored=True)["packets"]
+    first = next(i for i, packet in enumerate(packets) if packet["data_hash"] != packets[1]["data_hash"])
+    fix = work / f"{name}-fix.mov"
+    shutil.copyfile(source, fix)
+    plan, output = apply_and_check(binary, work, name, source, fix, 1, 2, first)
+
+    def apertures(data):
+        return child(data, video_chain(data)[1], b"tapt")
+
+    def track_dimensions(data):
+        return child(data, video_chain(data)[1], b"tkhd")[3] - 8
+
+    original, repaired = source.read_bytes(), output.read_bytes()
+    old_aperture, new_aperture = apertures(original), apertures(repaired)
+    assert original[old_aperture[1]:old_aperture[3]] == repaired[new_aperture[1]:new_aperture[3]]
+    old_dims, new_dims = track_dimensions(original), track_dimensions(repaired)
+    assert original[old_dims:old_dims + 8] == repaired[new_dims:new_dims + 8]
+    streams = [probe(path)["streams"][0] for path in (source, output)]
+    for key in ("width", "height", "sample_aspect_ratio", "display_aspect_ratio"):
+        assert streams[0][key] == streams[1][key], (key, streams)
+
+    fields = entry_fields(original)
+    for label, offset, fmt, value, reason in (
+        ("sample-entry", entry(original) + 32, ">H", 1279, "720p 100 sample entry"),
+        ("ares", fields[b"ARES"] + 12, ">I", 1707, "ARES version, raster, fields"),
+        ("pasp-h", fields[b"pasp"], ">I", 1, "720p 100 pixel aspect"),
+        ("pasp-v", fields[b"pasp"] + 4, ">I", 4, "720p 100 pixel aspect"),
+        ("tkhd", old_dims, ">I", 1281 << 16, "720p 100 track size"),
+        ("clean-aperture", child(original, old_aperture, b"clef")[2] + 4, ">I", 1706 << 16, "720p 100 track apertures"),
+        ("production-aperture", child(original, old_aperture, b"prof")[2] + 4, ">I", 1706 << 16, "720p 100 track apertures"),
+        ("encoded-aperture", child(original, old_aperture, b"enof")[2] + 4, ">I", 1281 << 16, "720p 100 track apertures"),
+        ("coding-unit", int(packets[1]["pos"]) + 0x1a, ">H", 1280, "720p 100 coding-unit raster"),
+    ):
+        bad = write_mutation(work, source, f"{name}-{label}",
+                             lambda data: struct.pack_into(fmt, data, offset, value))
+        cli(binary, "inspect", bad, refuses=reason)
+        cli(binary, "plan", source, bad, 1, 2, first, refuses=reason)
+        print("PASS refused changed", label, flush=True)
+
+    packet = probe(output, stored=True)["packets"][1]
+    position, size = int(packet["pos"]), int(packet["size"])
+    old_position = int(packets[1]["pos"])
+    wrong = write_mutation(work, output, f"{name}-wrong",
+                           lambda data: data.__setitem__(slice(position, position + size),
+                                                        original[old_position:old_position + size]))
+    wrong_label = write_mutation(work, output, f"{name}-wrong-label",
+                                 lambda data: struct.pack_into(">I", data, track_dimensions(data), 1281 << 16))
+    for flags in ([], ["--full-decode"]):
+        cli(binary, "verify", *flags, plan, wrong, refuses="compressed DNx bytes differ")
+        cli(binary, "verify", *flags, plan, wrong_label, refuses="720p 100 track size")
+    assert file_hash(source) == file_hash(fix) == before
+    print("PASS 720p 100 track labels and output tamper checks", flush=True)
+
+
 def resolve_exports(binary, work, exports, part=(0, 1)):
     """Repair every retained Resolve export as delivered, with another of its own frames as the fix."""
     labels = {1270: 12, 1271: 12, 1272: 12, 1273: 12, 1274: 12}
     count = 0
     for source in sorted(exports.rglob("DNx*.mov"))[part[0]::part[1]]:
         name = f"{source.parent.name}-{source.stem}"
-        if any(word in source.name for word in ("DNxHD1080p100", "DNxHD1080i100", "DNxHD720p100", "DNxHDTR")):
+        if "DNxHD720p100" in source.name:
+            resolve_720p100(binary, work, source, name)
+            count += 1
+            continue
+        if any(word in source.name for word in ("DNxHD1080p100", "DNxHD1080i100", "DNxHDTR")):
             cli(binary, "inspect", source, refuses="narrower picture")
             print("PASS thin-raster refusal", name, flush=True)
             continue

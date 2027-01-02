@@ -11,6 +11,9 @@
 #include <sddl.h>
 
 #include <algorithm>
+#include <array>
+#include <cwchar>
+#include <deque>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -111,6 +114,15 @@ LocalMemory private_descriptor() {
     return LocalMemory(descriptor);
 }
 
+bool locked(DWORD error) { return error==ERROR_SHARING_VIOLATION || error==ERROR_LOCK_VIOLATION; }
+
+[[noreturn]] void read_error(Handle handle,DWORD error) {
+    if (!locked(error)) windows_error("read",error);
+    std::wstring name(32768,L'\0'); // the longest path that Windows allows
+    name.resize(std::min<size_t>(GetFinalPathNameByHandleW(native(handle),name.data(),DWORD(name.size()),FILE_NAME_NORMALIZED),name.size()));
+    throw FileInUse({int(error),std::system_category()},name.empty() ? "A file" : to_utf8(std::filesystem::path(name).filename()));
+}
+
 size_t read_at_impl(Handle handle,uint64_t offset,uint8_t* bytes,size_t count) {
     DWORD requested=static_cast<DWORD>(std::min<size_t>(count,std::numeric_limits<DWORD>::max()));
     UniqueHandle event(portable(CreateEventW(nullptr,TRUE,FALSE,nullptr)));
@@ -124,7 +136,7 @@ size_t read_at_impl(Handle handle,uint64_t offset,uint8_t* bytes,size_t count) {
     if (!result) {
         DWORD error=GetLastError();
         if (error==ERROR_HANDLE_EOF) return 0;
-        if (error!=ERROR_IO_PENDING) windows_error("read",error);
+        if (error!=ERROR_IO_PENDING) read_error(handle,error);
         if (!GetOverlappedResultEx(native(handle),&request,&done,60000,FALSE)) {
             error=GetLastError();
             if (error==WAIT_TIMEOUT) {
@@ -133,7 +145,7 @@ size_t read_at_impl(Handle handle,uint64_t offset,uint8_t* bytes,size_t count) {
                 GetOverlappedResult(native(handle),&request,&done,TRUE);
             }
             if (error==ERROR_HANDLE_EOF) return 0;
-            windows_error("read",error);
+            read_error(handle,error);
         }
     }
     return done;
@@ -191,13 +203,24 @@ Handle reopen_reader(Handle handle,DWORD flags) {
     return portable(result);
 }
 
-}
-
-Handle open_input(const std::filesystem::path& path) {
-    auto file=open_existing(path,GENERIC_READ,read_share);
-    windows_ok(file!=invalid_handle,"open");
+Handle open_reader(const std::filesystem::path& path,DWORD sharing) {
+    auto file=open_existing(path,GENERIC_READ,sharing);
+    if (file==invalid_handle) {
+        // Windows reports a folder as access denied.
+        const auto error=GetLastError();
+        const auto attributes=GetFileAttributesW(native_path(path).c_str());
+        if (attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_DIRECTORY))
+            throw std::runtime_error("expected a regular file");
+        if (locked(error)) throw FileInUse({int(error),std::system_category()},to_utf8(path.filename()));
+        windows_error("open",error);
+    }
     return file;
 }
+
+}
+
+Handle open_input(const std::filesystem::path& path) { return open_reader(path,read_share); }
+Handle open_shared(const std::filesystem::path& path) { return open_reader(path,write_share); }
 
 Handle open_readback(Handle handle) {
     return reopen_reader(handle,FILE_FLAG_OVERLAPPED);
@@ -213,6 +236,146 @@ static Handle duplicate(Handle handle) {
 
 void close(Handle handle) noexcept {
     if (handle!=invalid_handle && handle!=0) CloseHandle(native(handle));
+}
+
+// The quoting that Microsoft's C runtime undoes when it splits a command line.
+static std::wstring quoted(const std::wstring& argument) {
+    std::wstring result=L"\"";
+    size_t slashes=0;
+    for (const auto letter:argument) {
+        if (letter==L'"') result.append(slashes+1,L'\\');
+        slashes=letter==L'\\' ? slashes+1 : 0;
+        result+=letter;
+    }
+    return result.append(slashes,L'\\')+L'"';
+}
+
+// FFREPORT makes FFmpeg write a log file into the current folder.
+static std::vector<wchar_t> environment_without_report() {
+    const std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> block(GetEnvironmentStringsW(),FreeEnvironmentStringsW);
+    windows_ok(block!=nullptr,"read the environment");
+    std::vector<wchar_t> kept;
+    for (const wchar_t* entry=block.get();*entry;entry+=std::wcslen(entry)+1)
+        if (_wcsnicmp(entry,L"FFREPORT=",9)) kept.insert(kept.end(),entry,entry+std::wcslen(entry)+1);
+    kept.insert(kept.end(),2,L'\0');
+    return kept;
+}
+
+constexpr DWORD longest_stop=20000; // milliseconds. On a computer with no time to spare, an exit took 10 seconds.
+
+// Windows stops programs in the background, and until they are gone they keep Hot/Splice's files open.
+// A program that this one started belongs to the job too.
+static void stop_job(HANDLE job) {
+    const auto end=GetTickCount64()+longest_stop;
+    std::vector<uint8_t> storage(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST)+1024*sizeof(ULONG_PTR));
+    const auto listed=reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(storage.data());
+    // Look again afterwards, because a program can start another one just before it's stopped.
+    for (bool running=true;running && GetTickCount64()<end;) {
+        listed->NumberOfProcessIdsInList=0;
+        QueryInformationJobObject(job,JobObjectBasicProcessIdList,listed,DWORD(storage.size()),nullptr);
+        std::deque<UniqueHandle> members;
+        for (DWORD i=0;i<listed->NumberOfProcessIdsInList;++i) {
+            const auto member=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(listed->ProcessIdList[i]));
+            if (!member) continue;
+            members.emplace_back(portable(member));
+            BOOL inside=FALSE; // another program can get the number of one that has just ended
+            if (!IsProcessInJob(member,job,&inside) || !inside) members.pop_back();
+        }
+        TerminateJobObject(job,1);
+        for (const auto& member:members) {
+            const auto now=GetTickCount64();
+            WaitForSingleObject(native(member.get()),now<end ? DWORD(end-now) : 0);
+        }
+        running=!members.empty();
+    }
+}
+
+Program::Program(const std::filesystem::path& program,const std::vector<std::string>& arguments,Handle input) {
+    HANDLE ends[2];
+    windows_ok(CreatePipe(&ends[0],&ends[1],nullptr,0)!=0,"create a pipe");
+    UniqueHandle reader(portable(ends[0]));
+    const UniqueHandle writer(portable(ends[1]));
+    // The new handle has its own position, so the program's reads don't disturb Hot/Splice's.
+    const UniqueHandle source(input==invalid_handle ?
+        portable(CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr)) : reopen_reader(input,0));
+    windows_ok(source.get()!=invalid_handle,"open the program's input");
+    std::array<HANDLE,2> shared{native(source.get()),native(writer.get())};
+    for (const auto handle:shared)
+        windows_ok(SetHandleInformation(handle,HANDLE_FLAG_INHERIT,HANDLE_FLAG_INHERIT)!=0,"share a handle");
+
+    SIZE_T size=0;
+    InitializeProcThreadAttributeList(nullptr,1,0,&size);
+    std::vector<uint8_t> storage(size);
+    const auto attributes=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    windows_ok(InitializeProcThreadAttributeList(attributes,1,0,&size)!=0,"prepare the program");
+    const std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST,decltype(&DeleteProcThreadAttributeList)> cleanup(attributes,DeleteProcThreadAttributeList);
+    windows_ok(UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,shared.data(),sizeof shared,nullptr,nullptr)!=0,
+               "limit the program's handles");
+
+    STARTUPINFOEXW setup{};
+    setup.StartupInfo.cb=sizeof setup;
+    setup.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
+    setup.StartupInfo.hStdInput=shared[0];
+    setup.StartupInfo.hStdOutput=setup.StartupInfo.hStdError=shared[1];
+    setup.lpAttributeList=attributes;
+    auto command=quoted(program.native());
+    for (const auto& argument:arguments) command+=L' '+quoted(from_utf8(argument).native());
+    auto environment=environment_without_report();
+
+    // Closing the job stops the program, even if Hot/Splice itself is killed.
+    UniqueHandle job(portable(CreateJobObjectW(nullptr,nullptr)));
+    windows_ok(native(job.get())!=nullptr,"create a job");
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    windows_ok(SetInformationJobObject(native(job.get()),JobObjectExtendedLimitInformation,&limits,sizeof limits)!=0,"prepare a job");
+    PROCESS_INFORMATION started{};
+    windows_ok(CreateProcessW(program.c_str(),command.data(),nullptr,nullptr,TRUE,
+                              CREATE_NO_WINDOW|CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT,
+                              environment.data(),nullptr,&setup.StartupInfo,&started)!=0,"start the program");
+    UniqueHandle process(portable(started.hProcess));
+    const UniqueHandle thread(portable(started.hThread));
+    if (!AssignProcessToJobObject(native(job.get()),started.hProcess) || ResumeThread(started.hThread)==DWORD(-1)) {
+        const auto error=GetLastError();
+        TerminateProcess(started.hProcess,1);
+        WaitForSingleObject(started.hProcess,longest_stop);
+        windows_error("start the program",error);
+    }
+    output_=reader.release();
+    process_=process.release();
+    job_=job.release();
+}
+
+Program::~Program() {
+    try { stop_job(native(job_)); }
+    catch (...) {} // out of memory. Closing the job stops the program too.
+    close(job_);
+    close(process_);
+    close(output_);
+}
+
+std::optional<size_t> Program::read(char* data,size_t size,int milliseconds) {
+    // An anonymous pipe has no timed read, so look first and read only what is there.
+    for (const auto end=GetTickCount64()+ULONGLONG(milliseconds);;Sleep(5)) {
+        DWORD ready=0,received=0;
+        if (!PeekNamedPipe(native(output_),nullptr,0,nullptr,&ready,nullptr)) {
+            if (GetLastError()==ERROR_BROKEN_PIPE) return 0;
+            windows_error("wait for a program");
+        }
+        if (ready) {
+            windows_ok(ReadFile(native(output_),data,DWORD(std::min<size_t>(size,ready)),&received,nullptr)!=0,"read from a program");
+            return received;
+        }
+        if (GetTickCount64()>=end) return {};
+    }
+}
+
+std::optional<int> Program::wait(int milliseconds) {
+    DWORD status=0;
+    const auto ended=WaitForSingleObject(native(process_),DWORD(milliseconds));
+    if (ended==WAIT_TIMEOUT) return {};
+    windows_ok(ended==WAIT_OBJECT_0,"wait for a program");
+    windows_ok(GetExitCodeProcess(native(process_),&status)!=0,"read a program's status");
+    return int(status);
 }
 
 static FileInfo handle_identity(Handle handle) {
@@ -233,7 +396,8 @@ FileInfo file_info(Handle handle) {
     windows_ok(GetFileInformationByHandleEx(file,FileAttributeTagInfo,&tag,sizeof tag)!=0,
                "read file attributes");
     if (tag.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
-        throw std::runtime_error("expected a regular file without a reparse point");
+        throw std::runtime_error(tag.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT && IsReparseTagNameSurrogate(tag.ReparseTag) ?
+                                 "This is a link, not the file itself. Choose the file it points to." : "expected a regular file without a reparse point");
     windows_ok(GetFileInformationByHandleEx(file,FileStandardInfo,&standard,sizeof standard)!=0,
                "read file size");
     windows_ok(GetFileInformationByHandleEx(file,FileBasicInfo,&basic,sizeof basic)!=0,

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.20)
-project(Hotsplice VERSION 0.10.2 LANGUAGES CXX)
+project(Hotsplice VERSION 0.11.0 LANGUAGES CXX)
 
 set(MEDIA_PATCH_CLI_NAME "hotsplice" CACHE STRING "Installed executable name")
 if(NOT MEDIA_PATCH_CLI_NAME MATCHES "^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
@@ -36,9 +36,12 @@ if(WIN32)
 elseif(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "Hot/Splice supports macOS, Windows and Linux")
 endif()
+if(APPLE)
+    list(APPEND platform_source src/picture_check_apple.cpp)
+endif()
 
-add_library(patch_engine STATIC src/api.cpp src/audio.cpp src/codecs/cfhd.cpp src/codecs/prores.cpp src/codecs/vc3.cpp src/engine.cpp src/mov.cpp
-    src/mov_identity.cpp src/match.cpp src/mxf.cpp src/levels.cpp src/oracle.cpp src/pcm.cpp src/platform.cpp src/proof.cpp src/wave.cpp
+add_library(patch_engine STATIC src/api.cpp src/audio.cpp src/codecs/cfhd.cpp src/codecs/h26x.cpp src/codecs/h264.cpp src/codecs/hevc.cpp src/codecs/jpeg2000.cpp src/codecs/mpeg2.cpp src/codecs/prores.cpp src/codecs/vc3.cpp src/engine.cpp src/mov.cpp
+    src/mov_identity.cpp src/match.cpp src/mxf.cpp src/levels.cpp src/oracle.cpp src/pcm.cpp src/picture_check.cpp src/platform.cpp src/proof.cpp src/wave.cpp
     third_party/libebur128/ebur128.c ${platform_source})
 # The pinned source is also valid C++. Keep the standalone build's single-compiler setup.
 set_source_files_properties(third_party/libebur128/ebur128.c PROPERTIES LANGUAGE CXX)
@@ -75,6 +78,10 @@ foreach(dep avformat avcodec avutil json-c)
 endforeach()
 target_link_libraries(patch_engine PRIVATE "$<INSTALL_INTERFACE:Hotsplice::dependencies>")
 target_link_libraries(patch_engine PRIVATE Threads::Threads)
+if(APPLE)
+    target_link_libraries(patch_engine PRIVATE "-framework CoreFoundation" "-framework CoreMedia" "-framework CoreVideo"
+        "-framework VideoToolbox")
+endif()
 
 add_executable(patch_cli src/main.cpp)
 target_compile_features(patch_cli PRIVATE cxx_std_20)
@@ -101,6 +108,9 @@ if(WIN32)
     target_link_libraries(patch_engine PRIVATE bcrypt advapi32)
     if(MINGW)
         target_link_options(patch_cli PRIVATE -static -municode)
+        if(TARGET mxf_checks)
+            target_link_options(mxf_checks PRIVATE -static)
+        endif()
     endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(patch_engine PRIVATE _FILE_OFFSET_BITS=64)

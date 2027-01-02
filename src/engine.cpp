@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "picture_check.hpp"
 #include "engine.hpp"
 #include "json_input.hpp"
 #include "internal.hpp"
@@ -8,6 +9,7 @@
 #endif
 #include "levels.hpp"
 #include "proof.hpp"
+#include "codecs/h26x.hpp"
 #include "codecs/vc3.hpp"
 #include "audio.hpp"
 #include <json-c/json.h>
@@ -27,6 +29,8 @@
 
 extern "C" {
 #include <libavutil/mathematics.h>
+#include <libavutil/md5.h>
+#include <libavutil/mem.h>
 }
 
 namespace patch {
@@ -96,7 +100,7 @@ void File::unchanged() const {
     if (path.empty()) return;
     bool same=false;
     try {
-        const platform::UniqueHandle current(platform::open_input(path));
+        const platform::UniqueHandle current(platform::open_shared(path));
         same=platform::file_info(current.get()).same_file(initial);
     } catch (const std::runtime_error&) {} // nothing there, or no longer a file
     if (!same) {
@@ -104,21 +108,40 @@ void File::unchanged() const {
         throw Failure(HOTSPLICE_IO_ERROR,message.c_str());
     }
 }
-std::string File::identity(const Callbacks& callbacks) const {
-    platform::Sha256 state;
+namespace {
+template<class Digest,class Update>
+std::string file_checksum(const File& file,const Callbacks& callbacks,Digest finish,Update update) {
     Bytes block(1024*1024);
-    for (uint64_t pos=0;pos<size();) {
+    for (uint64_t pos=0;pos<file.size();) {
         callbacks.check();
-        auto count=std::min<uint64_t>(size()-pos,block.size());
-        read(pos,block.data(),count);
-        state.update(block.data(),count);
+        const auto count=std::min<uint64_t>(file.size()-pos,block.size());
+        file.read(pos,block.data(),count);
+        update(block.data(),count);
         pos+=count;
     }
-    auto digest=state.finish();
-    unchanged();
+    const auto digest=finish();
+    file.unchanged();
     std::ostringstream hex;
     for (unsigned byte : digest) hex << std::hex << std::setw(2) << std::setfill('0') << byte;
     return hex.str();
+}
+
+std::string output_md5(const File& file,const Callbacks& callbacks) {
+    const std::unique_ptr<AVMD5,decltype(&av_free)> state(av_md5_alloc(),av_free);
+    if (!state) throw std::bad_alloc();
+    av_md5_init(state.get());
+    return file_checksum(file,callbacks,[&] {
+        std::array<uint8_t,16> digest{};
+        av_md5_final(state.get(),digest.data());
+        return digest;
+    },[&](const uint8_t* data,size_t size) { av_md5_update(state.get(),data,size); });
+}
+}
+
+std::string File::identity(const Callbacks& callbacks) const {
+    platform::Sha256 state;
+    return file_checksum(*this,callbacks,[&] { return state.finish(); },
+                         [&](const uint8_t* data,size_t size) { state.update(data,size); });
 }
 namespace {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
@@ -219,6 +242,35 @@ const char* timecode_warning(const Movie& movie) {
     return nullptr;
 }
 
+std::string add_color_warnings(Json& result,const Movie& movie,std::string_view role={}) {
+    const auto& video=movie.tracks[Video];
+    if (!video.picture.is_prores() || movie.mxf) return {};
+    const auto colr=std::ranges::find_if(video.video_extensions,[](const Atom& atom) {
+        return atom.type=="colr" && is_numeric_color(atom.data);
+    });
+    if (colr==video.video_extensions.end()) return {};
+
+    constexpr const char* fields[]{"color primaries","transfer function","color matrix"};
+    std::string summary;
+    for (size_t i=0;i<std::size(fields);++i) {
+        const auto container=uint16_t(colr->data[4+2*i]<<8 | colr->data[5+2*i]);
+        const auto picture=video.prores_format[1+i];
+        // 2 is unspecified everywhere. 0 is too, except as a MOV matrix, where it declares identity (RGB).
+        const bool unspecified_container=container==2 || (container==0 && i!=2);
+        if (container==picture || unspecified_container || picture==0 || picture==2) continue;
+        const auto warning=std::string(role)+terminal_text(platform::to_utf8(movie.file.path.filename()))+" has conflicting "+fields[i]+
+            ": MOV tag "+color_code_name(i,container)+", ProRes frame header "+color_code_name(i,picture)+".";
+        auto* warnings=json_object_object_get(result.get(),"color_warnings");
+        if (!warnings) {
+            warnings=json_object_new_array();
+            set(result,"color_warnings",warnings);
+        }
+        require(json_object_array_add(warnings,json_object_new_string(warning.c_str()))==0,"JSON allocation failed");
+        summary+="Warning: "+warning+"\n";
+    }
+    return summary;
+}
+
 void add_master_warning(Json& data,const Movie& master) {
     if (const auto warning=timecode_warning(master)) str(data,"master_timecode_warning",warning);
 }
@@ -233,9 +285,113 @@ void echo_master_warning(const Movie& master,const Callbacks& callbacks) {
         callbacks.editor->advisory(std::string("Warning: ")+warning);
 }
 
-Movie read_master(const File& file,const Callbacks& callbacks) {
+const char* pse_declaration(uint8_t value) {
+    switch (value) {
+        case 0: return "passed";
+        case 1: return "failed";
+        case 2: return "not tested";
+        default: return "unknown declaration";
+    }
+}
+
+void describe_broadcast(Json& report,std::ostream& summary,const mxf::Broadcast& broadcast,bool reset_pse=false) {
+    const auto pse=reset_pse ? std::optional<uint8_t>{2} : broadcast.pse;
+    if (broadcast.label.empty() && broadcast.specification_ids.empty()) return;
+    auto fields=object();
+    if (!broadcast.label.empty()) {
+        str(fields,"label",std::string(broadcast.label));
+        summary<<"Labelled "<<broadcast.label;
+        if (!broadcast.parts.empty()) summary<<", "<<broadcast.parts.size()<<(broadcast.parts.size()==1 ? " part" : " parts");
+        if (pse) summary<<", PSE: "<<pse_declaration(*pse);
+        summary<<".\n";
+    }
+    if (!broadcast.shim.empty()) str(fields,"shim_name",broadcast.shim);
+    set(fields,"as11_core",json_object_new_boolean(broadcast.core));
+    set(fields,"uk_dpp",json_object_new_boolean(broadcast.dpp));
+    if (pse) {
+        str(fields,"pse",pse_declaration(*pse));
+        num(fields,"pse_code",*pse);
+    }
+    if (broadcast.loudness) {
+        num(fields,"audio_loudness_standard_code",*broadcast.loudness);
+        if (*broadcast.loudness==1) str(fields,"audio_loudness_standard","EBU R 128");
+    }
+    auto* ids=json_object_new_array();
+    set(fields,"specification_ids",ids);
+    for (const auto& id:broadcast.specification_ids)
+        require(json_object_array_add(ids,json_object_new_string(mxf::hex(id).c_str()))==0,"JSON allocation failed");
+    auto* parts=json_object_new_array();
+    set(fields,"parts",parts);
+    for (const auto& part:broadcast.parts) {
+        auto item=object();
+        num(item,"number",part.number);
+        num(item,"total",part.total);
+        num(item,"first_frame",part.first);
+        num(item,"end_frame_exclusive",part.end);
+        require(json_object_array_add(parts,item.release())==0,"JSON allocation failed");
+    }
+    set(report,"broadcast",fields.release());
+}
+
+bool has_ancillary(const Movie& movie) {
+    return movie.mxf && std::ranges::any_of(movie.mxf->retained,[](const Track& track) {
+        return track.codec=="anc" || track.codec=="vbi";
+    });
+}
+
+bool touches_segmentation(const Movie& movie,uint64_t first,uint64_t end) {
+    const auto& parts=movie.mxf->facts.broadcast.parts;
+    if (parts.empty()) return false;
+    return std::ranges::none_of(parts,[&](const mxf::BroadcastPart& part) {
+        return part.first<=first && end<=part.end;
+    });
+}
+
+bool audio_touches_segmentation(const Movie& movie,uint64_t first,uint64_t end,uint32_t rate) {
+    if (!movie.mxf || movie.mxf->facts.broadcast.parts.empty()) return false;
+    const auto& video=movie.tracks[Video];
+    const auto frame=[&](uint64_t sample) {
+        return uint64_t(av_rescale_rnd(int64_t(sample),video.scale,int64_t(rate)*video.delta,AV_ROUND_DOWN));
+    };
+    return touches_segmentation(movie,frame(first),frame(end-1)+1);
+}
+
+std::string broadcast_edit_notes(Json& report,const Movie& master,std::span<const PictureEdit> pictures,
+                                 bool sound,bool sound_touches_parts=false) {
+    if (!master.mxf) return {};
+    const auto& broadcast=master.mxf->facts.broadcast;
+    std::ostringstream summary;
+    const bool reset_pse=json_object_get_boolean(json_object_object_get(report.get(),"pse_not_tested"));
+    describe_broadcast(report,summary,broadcast,reset_pse);
+    if (auto label=summary.str(); !label.empty()) {
+        label.pop_back();
+        str(report,"broadcast_label",label);
+    }
+    auto warnings=Json(json_object_new_array(),json_object_put);
+    const auto warn=[&](const char* warning) {
+        require(json_object_array_add(warnings.get(),json_object_new_string(warning))==0,"JSON allocation failed");
+        summary<<"Warning: "<<warning<<'\n';
+    };
+    if (!pictures.empty() && broadcast.dpp)
+        warn(reset_pse ?
+            "The output PSE result is marked Not tested. Run PSE on the repaired programme." :
+            "The UK DPP metadata is kept from the master. Run PSE on the repaired programme.");
+    if (sound && broadcast.loudness)
+        warn("The UK DPP loudness declaration is kept from the master. Measure the repaired programme mix.");
+    if (sound_touches_parts || std::ranges::any_of(pictures,[&](const PictureEdit& picture) {
+        return touches_segmentation(master,picture.displayed.first,picture.displayed.end);
+    })) warn("A repair crosses an AS-11 part boundary or touches filler. Check the affected parts.");
+    if (has_ancillary(master))
+        warn("ANC and VBI tracks present in the master are kept. Check embedded and separate captions if dialogue changes.");
+    if (std::ranges::any_of(pictures,[](const PictureEdit& picture) { return has_ancillary(*picture.donor); }))
+        warn("The picture fix carries ANC or VBI. The output uses the master's tracks.");
+    if (json_object_array_length(warnings.get())) set(report,"broadcast_warnings",warnings.release());
+    return summary.str();
+}
+
+Movie read_master(const File& file,const Callbacks& callbacks,MovieUse use=MovieUse::Picture) {
     try {
-        return Movie(file,callbacks);
+        return Movie(file,callbacks,use);
     } catch (const Failure&) {
         throw;
     } catch (const std::system_error&) {
@@ -301,7 +457,7 @@ void describe_pcm(Json& entry,const PcmFormat& pcm) {
 Json render_settings(const Track& video) {
     auto result=object();
     const auto divisor=std::gcd(video.scale,video.delta);
-    str(result,"container",video.wrapper.empty() ? "QuickTime MOV" : std::string(video.wrapper));
+    str(result,"container",container_name(video));
     str(result,"codec",picture_profile(video));
     num(result,"width",video.width);
     num(result,"height",video.height);
@@ -335,6 +491,16 @@ Json render_settings(const Track& video) {
         const bool rgb=video.picture.chroma==PictureChroma::Rgb444;
         str(result,"chroma",rgb ? "4:4:4" : "4:2:2");
         if (rgb) str(result,"pixel_format",video.alpha_mode ? "RGBA" : "RGB");
+    } else if (video.coded) {
+        const auto& syntax=video.coded->syntax;
+        if (video.wrapper.empty()) str(result,"sample_entry",video.codec);
+        num(result,"bit_depth",video.picture.depth);
+        str(result,"chroma",video.picture.chroma==PictureChroma::Yuv420 ? "4:2:0" : video.picture.is_rgb() ? "RGB 4:4:4" : video.picture.is_444() ? "4:4:4" : "4:2:2");
+        if (video.coded->bits_per_second) num(result,"bits_per_second",video.coded->bits_per_second);
+        if (!video.wrapper.empty()) return result;
+        num(result,"profile",syntax.profile);
+        num(result,"level",syntax.level);
+        num(result,"reference_frames",syntax.references);
     } else {
         num(result,"bitstream_color_primaries",video.prores_format[1]);
         num(result,"bitstream_color_transfer",video.prores_format[2]);
@@ -460,7 +626,7 @@ std::string metadata_summary(json_object* metadata) {
         {"camera_make","Camera make"},{"camera_model","Camera model"},{"camera_identifier","Camera ID"},
         {"lens","Lens"},{"reel","Reel"},{"scene","Scene"},{"take","Take"},{"vendor","Vendor"},
         {"timecode_reel","Timecode reel"},{"log_gamut","Log or gamut"},{"color_space_tag","Color space"},
-        {"dolby_vision","Dolby Vision"},{"start_timecode","Start timecode"},
+        {"dolby_vision","Dynamic HDR metadata"},{"start_timecode","Start timecode"},
         {"stored_timecode_counter","Stored timecode frame count"},
         {"bitstream_color_primaries","Picture primaries"},{"bitstream_color_transfer","Picture transfer"},
         {"bitstream_color_matrix","Picture matrix"},{"mov_color_primaries","MOV primaries"},
@@ -567,8 +733,8 @@ void expect_picture(const Movie& movie,const EditorOptions& editor) {
             [&](const auto& entry) { return entry.first==name; });
         const bool dnx=!prores && (name.starts_with("dnxhd ") || name.starts_with("dnxhr ")) &&
             (name.substr(6)=="lb" || name.substr(6)=="sq" || name.substr(6)=="hq" || name.substr(6)=="hqx");
-        const bool cineform=!prores && name=="cineform";
-        if (profile==std::end(nicknames) && !dnx && !cineform)
+        const bool cineform=!prores && name=="cineform",coded=!prores && (name=="h.264" || name=="h.265" || name=="mpeg-2" || name.starts_with("avc-intra ") || name=="jpeg 2000");
+        if (profile==std::end(nicknames) && !dnx && !cineform && !coded)
             editor_error("Use a codec name from describe, such as ProRes 422 HQ, DNxHR HQ or CineForm.");
         const bool matches=profile!=std::end(nicknames) ? profile->second==video.codec :
             name==ascii_lower(picture_profile(video));
@@ -729,6 +895,122 @@ std::string picture_point(const Movie& movie,uint64_t frame) {
     return point;
 }
 
+std::vector<uint64_t> displayed_positions(const Track& video,const std::vector<uint32_t>& stored) {
+    std::vector<uint64_t> shown;
+    const auto hidden=video.first_visible_sample();
+    for (const auto position:stored)
+        if (position>=hidden) shown.push_back(position-hidden);
+    return shown;
+}
+
+std::vector<uint64_t> run_starts(const Track& video) {
+    auto positions=video.coded->cuts;
+    for (const auto& cut:video.coded->open_cuts) positions.push_back(cut.resume);
+    std::ranges::sort(positions);
+    return displayed_positions(video,positions);
+}
+
+std::vector<uint64_t> run_ends(const Track& video) {
+    auto positions=video.coded->ends;
+    for (const auto& cut:video.coded->open_cuts) positions.push_back(cut.key);
+    std::ranges::sort(positions);
+    return displayed_positions(video,positions);
+}
+
+// What new pictures need beside good cuts at both edges of each fix.
+void check_whole_runs(const Movie& movie,std::span<const PictureEdit> edits) {
+    const auto& master=movie.tracks[Video];
+    if (h26x::partial_join(master,edits)) {
+        const auto samples=h26x::join_pictures(movie,edits);
+        h26x::join_timing(master,edits,samples);
+        return;
+    }
+    h26x::check_kept(master,edits);
+    h26x::check_whole_hevc_order(master,edits);
+    for (const auto& [donor,stored,requested]:edits) {
+        const auto& fix=donor->tracks[Video];
+        require(!fix.coded->ended || stored.end==master.samples || stored.donor_first+stored.end-stored.first<fix.samples,
+                "The fix's last picture also ends its video stream, so it can only replace the master's last picture. "
+                "Export the fix with at least one more GOP at the end, then leave that GOP out.");
+    }
+    if (master.picture.codec==PictureCodec::AvcIntra) h26x::check_intra_settings(master,edits);
+    if (master.picture.codec!=PictureCodec::Mpeg2) return;
+    mpeg2::check_edits(master,edits);
+#ifdef HOTSPLICE_MXF_WRITE
+    if (movie.mxf) mxf::check_section_starts(movie,edits);
+#endif
+}
+
+void check_layout([[maybe_unused]] const Movie& movie,[[maybe_unused]] std::span<const PictureEdit> edits) {
+#ifdef HOTSPLICE_MXF_WRITE
+    if (movie.mxf) mxf::check_layout(movie,edits);
+#endif
+}
+
+// Whether every picture stands alone, so that a fix can start and end anywhere.
+bool cuts_anywhere(const Track& video) { return run_starts(video).size()==video.visible_samples(); }
+
+std::string frame_span(const Movie& movie,uint64_t first,uint64_t end) {
+    const auto label=[&](uint64_t frame) { return clock_covers(movie,frame) ? label_for(movie.timecode+frame,movie.tracks[Timecode]) : std::string{}; };
+    auto text="frames "+std::to_string(first)+" through "+std::to_string(end-1);
+    if (!label(first).empty() && !label(end-1).empty()) text+=" ("+label(first)+" through "+label(end-1)+")";
+    return text;
+}
+
+// Most H.264, H.265 and MPEG-2 pictures are built from their neighbors, so only whole groups can be replaced.
+// Refuses other ranges and names the closest one that works. Returns the edit with its place among the stored pictures,
+// which can start before the first one shown in either file.
+PictureEdit check_cuts(const Movie& master,const Movie& donor,Range shown) {
+    const auto &video=master.tracks[Video],&patch=donor.tracks[Video];
+    const PictureEdit edit{&donor,{shown.first+video.first_visible_sample(),shown.end+video.first_visible_sample(),
+                                   shown.donor_first+patch.first_visible_sample()},shown};
+    if (!video.coded) return edit;
+    const auto count=shown.end-shown.first;
+    // A fix takes over where the run before it ends, and hands back where a new run starts.
+    const auto starts=run_ends(video);
+    auto ends=run_starts(video);
+    ends.push_back(video.visible_samples());
+    const auto end=std::ranges::lower_bound(ends,shown.end);
+    const auto after=std::ranges::upper_bound(starts,shown.first);
+    if (after==starts.begin())
+        throw std::runtime_error("This master can only be cut at certain keyframes, and its first one is frame "+std::to_string(starts.empty() ? ends.front() : starts.front())+".");
+    const auto first=*std::prev(after);
+    if (first!=shown.first || *end!=shown.end) {
+        const bool whole=!first && *end==video.visible_samples();
+        throw std::runtime_error("This master can only be cut at certain keyframes, because the pictures between them depend on each other. "
+            "You asked for "+frame_span(master,shown.first,shown.end)+". The closest range that works is "+
+            (whole ? "the whole movie, " : "")+frame_span(master,first,*end)+". Export a fix that covers all of it.");
+    }
+    const auto sources=run_starts(patch);
+    auto source_ends=run_ends(patch);
+    source_ends.push_back(patch.visible_samples());
+    const auto usable=[&](uint64_t start) {
+        return std::ranges::binary_search(sources,start) && std::ranges::binary_search(source_ends,start+count);
+    };
+    if (!usable(shown.donor_first)) {
+        std::optional<uint64_t> closest;
+        const auto distance=[&](uint64_t start) { return start>shown.donor_first ? start-shown.donor_first : shown.donor_first-start; };
+        for (const auto start:sources)
+            if (usable(start) && (!closest || distance(start)<distance(*closest))) closest=start;
+        throw std::runtime_error("The fix can only be cut at certain keyframes, and "+
+            frame_span(donor,shown.donor_first,shown.donor_first+count)+" of it don't start and end at them. "+
+            (closest ? "The closest part of the same length that does is "+frame_span(donor,*closest,*closest+count)+". Use it only if it holds the pictures you want. Otherwise export" : "Export")+
+            " the fix again so that its first frame is the first one you're replacing and it ends with the last one.");
+    }
+    if (!h26x::partial_join(video,{&edit,1})) {
+        h26x::check_replacement(video,patch,edit.stored);
+        if (!master.mxf) h26x::plan_timing(video,{&edit,1});
+    }
+    return edit;
+}
+
+void check_decoder(const Movie& master,Verification verification) {
+    if (verification==Verification::FullDecode && master.tracks[Video].coded)
+        throw Failure(HOTSPLICE_INVALID_ARGUMENT,("Hot/Splice has no "+std::string(master.tracks[Video].coded->syntax.name)+" decoder, so it can't run a full decode. "
+                      "It checks every coded picture, its order and its time without one. Leave out --full-decode, and add --picture-check if "
+                      "you want FFmpeg or Apple's decoder to compare every picture.").c_str());
+}
+
 struct LinkedFile {
     std::string name;
     std::unique_ptr<File> file;
@@ -736,6 +1018,26 @@ struct LinkedFile {
 };
 
 #ifdef HOTSPLICE_MXF_WRITE
+struct UnreadFile { std::string name; bool in_use; };
+
+// Without reading a file, nobody can tell whether it holds the missing sound. The files of one clip usually have similar
+// names, so those come first.
+std::string unread_files(const std::string& master_path,std::vector<UnreadFile> files) {
+    constexpr size_t most=12;
+    if (files.empty()) return {};
+    const auto master=platform::to_utf8(platform::from_utf8(master_path).filename());
+    const auto alike=[&](const std::string& name) { return std::ranges::mismatch(name,master).in1-name.begin(); };
+    std::ranges::sort(files,[&](const UnreadFile& a,const UnreadFile& b) {
+        const auto first=alike(a.name),second=alike(b.name);
+        return first!=second ? first>second : a.name<b.name;
+    });
+    std::string text=" It may be one of the files that Hot/Splice couldn't read: ";
+    for (size_t i=0;i<std::min(files.size(),most);++i)
+        text+=(i ? ", " : "")+files[i].name+(files[i].in_use ? " (in use by another program)" : " (couldn't be opened)");
+    if (files.size()>most) text+=" and "+std::to_string(files.size()-most)+" more";
+    return text+". Close them in other programs, check that you can open them, then try again.";
+}
+
 // An OP-Atom master keeps its sound in separate files. They stay as they are, so every one must be present and match.
 std::vector<LinkedFile> find_linked_files(const std::string& master_path,const Movie& master,const Callbacks& callbacks) {
     std::vector<LinkedFile> result;
@@ -744,6 +1046,7 @@ std::vector<LinkedFile> find_linked_files(const std::string& master_path,const M
     std::vector<std::optional<LinkedFile>> found(linked.size());
     unsigned candidates=0;
     std::string reason;
+    std::vector<UnreadFile> unread;
     std::error_code problem;
     std::filesystem::directory_iterator entry(platform::from_utf8(master_path).parent_path(),problem);
     require(!problem,"Could not read the master's folder to find its sound files.");
@@ -754,8 +1057,15 @@ std::vector<LinkedFile> find_linked_files(const std::string& master_path,const M
         std::ranges::transform(extension,extension.begin(),[](char c) { return c>='A' && c<='Z' ? char(c+32) : c; });
         if (extension!=".mxf" || !entry->is_regular_file(problem) || entry->is_symlink(problem)) continue;
         require(++candidates<=5000,"The master's folder has too many MXF files. Move the master and its sound files to their own folder.");
-        auto file=std::make_unique<File>(platform::to_utf8(entry->path()));
-        const auto head=file->read(0,size_t(std::min<uint64_t>(file->size(),1024*1024)));
+        const auto name=platform::to_utf8(entry->path().filename());
+        // Most of these files belong to other clips. Someone may be using, moving or deleting them, and that mustn't stop this repair.
+        std::unique_ptr<File> file;
+        Bytes head;
+        try {
+            file=std::make_unique<File>(platform::open_shared(entry->path()));
+            head=file->read(0,size_t(std::min<uint64_t>(file->size(),1024*1024)));
+        } catch (const platform::FileInUse&) { unread.push_back({name,true}); continue; }
+        catch (const std::runtime_error&) { unread.push_back({name,false}); continue; }
         const auto mentions=[&](const Bytes& id) { return !std::ranges::search(head,id).empty(); };
         if (std::ranges::none_of(linked,[&](const auto& sound) { return mentions(sound.package); }) ||
             aliases(master.file,*file)) continue;
@@ -763,8 +1073,9 @@ std::vector<LinkedFile> find_linked_files(const std::string& master_path,const M
         try { atom=mxf::read_sound_atom(*file,callbacks); }
         catch (const mxf::Unsupported& error) { reason=error.what(); continue; } // Perhaps another file of the clip, such as an older picture.
         catch (const Failure&) { throw; }
+        catch (const platform::FileInUse&) { unread.push_back({name,true}); continue; }
         catch (const std::runtime_error& error) {
-            throw std::runtime_error("The linked sound file "+platform::to_utf8(entry->path().filename())+" is damaged. "+error.what());
+            throw std::runtime_error("The linked sound file "+name+" is damaged. "+error.what());
         }
         for (size_t i=0;i<linked.size();++i) {
             if (linked[i].package!=atom->sound.package) continue;
@@ -772,12 +1083,16 @@ std::vector<LinkedFile> find_linked_files(const std::string& master_path,const M
             require(atom->programme==master.mxf->programme && atom->sound.track==linked[i].track &&
                     atom->sound.rate==linked[i].rate && atom->sound.duration==linked[i].duration,
                     "A linked sound file does not match the master.");
-            found[i]=LinkedFile{platform::to_utf8(entry->path().filename()),std::move(file),linked[i].track};
+            // This one belongs to the master, so it has to stay as it is from here on.
+            auto kept=std::make_unique<File>(platform::to_utf8(entry->path()));
+            require(kept->initial.same_snapshot(file->initial),"The linked sound file "+name+" changed while Hot/Splice was reading it. Try again.");
+            found[i]=LinkedFile{name,std::move(kept),linked[i].track};
             break;
         }
     }
     for (auto& item:found) {
-        require(item.has_value(),std::string("A sound file that belongs to this OP-Atom master is missing. Keep the picture and its sound files in one folder.")+
+        require(item.has_value(),std::string("A sound file that belongs to this OP-Atom master is missing")+(unread.empty() ? "" : " or can't be read")+
+                ". Keep the picture and its sound files in one folder."+unread_files(master_path,unread)+
                 (reason.empty() ? "" : " A related file could not be used. "+reason));
         result.push_back(std::move(*item));
     }
@@ -785,17 +1100,30 @@ std::vector<LinkedFile> find_linked_files(const std::string& master_path,const M
 }
 #endif
 
+std::vector<uint64_t> reset_pse_offsets(const Movie& master,bool requested,bool picture=true) {
+    if (!requested) return {};
+    require(picture,"Setting PSE to Not tested requires a picture repair.");
+    return mxf::pse_offsets(master);
+}
+
+void add_pse_setting(Json& report,bool reset) {
+    if (reset) set(report,"pse_not_tested",json_object_new_boolean(true));
+}
+
 struct Inputs {
     std::string master_path,donor_path;
     File master_fd,donor_fd;
     Movie master,donor;
     std::vector<LinkedFile> linked;
     Range range,requested;
-    Inputs(std::string m,std::string d,Range r,const Callbacks& callbacks) : Inputs(m,d,callbacks) {
+    std::vector<uint64_t> pse;
+    Inputs(std::string m,std::string d,Range r,const Callbacks& callbacks,bool reset_pse=false) : Inputs(m,d,callbacks) {
+        pse=reset_pse_offsets(master,reset_pse);
         set_range(r);
     }
     Inputs(std::string m,std::string d,std::optional<Position> placement,const EditorRange* marks,const Callbacks& callbacks)
         : Inputs(m,d,callbacks) {
+        pse=reset_pse_offsets(master,callbacks.request.flags&HOTSPLICE_PSE_NOT_TESTED);
         if (marks && !marks->in.empty()) {
             const auto first=picture_position(master,parse_position(marks->in,true));
             const auto donor_first=marks->source_in.empty() ? 0 :
@@ -856,9 +1184,11 @@ private:
                 r.donor_first <= patch.visible_samples() &&
                 r.end-r.first <= patch.visible_samples()-r.donor_first,"invalid half-open range");
         check_fix_matches(master,donor);
+        const auto edit=check_cuts(master,donor,r);
         requested=r;
-        range={r.first+source.first_visible_sample(),r.end+source.first_visible_sample(),
-               r.donor_first+patch.first_visible_sample()};
+        range=edit.stored;
+        if (source.coded) check_whole_runs(master,{&edit,1});
+        check_layout(master,{&edit,1});
     }
 };
 
@@ -869,14 +1199,27 @@ std::string picture_selection(const Inputs& input) {
         picture_point(input.donor,r.donor_first+(r.end-r.first)-1)+", inclusive.";
 }
 
-Json describe(const std::string& path,const Movie& movie,const Callbacks& callbacks) {
+void add_fs_identity(Json& result,const File& file,json_object* saved,bool always_high=false) {
+    num(result,"device",saved ? get_num(saved,"device") : file.initial.device);
+    num(result,"inode",saved ? get_num(saved,"inode") : file.initial.inode);
+    if (always_high || (saved ? has_field(saved,"inode_high") : file.initial.inode_high!=0))
+        num(result,"inode_high",saved ? get_num(saved,"inode_high") : file.initial.inode_high);
+}
+
+void add_source_content(Json& result,const std::string& path,const File& file,const Callbacks& callbacks,
+                        json_object* saved=nullptr,bool always_high=false) {
+    const auto sha=file.identity(callbacks);
+    if (saved) require(file.size()==get_num(saved,"bytes") && sha==get_str(saved,"sha256"),
+                       "Archive source size or SHA-256 differs from the saved plan: "+terminal_text(path));
+    str(result,"path",saved ? get_str(saved,"path") : path);
+    str(result,"sha256",sha);
+    num(result,"bytes",file.size());
+    add_fs_identity(result,file,saved,always_high);
+}
+
+Json describe(const std::string& path,const Movie& movie,const Callbacks& callbacks,json_object* saved=nullptr) {
     auto result=object();
-    str(result,"path",path);
-    str(result,"sha256",movie.file.identity(callbacks));
-    num(result,"bytes",movie.file.size());
-    num(result,"device",movie.file.initial.device);
-    num(result,"inode",movie.file.initial.inode);
-    if (movie.file.initial.inode_high) num(result,"inode_high",movie.file.initial.inode_high);
+    add_source_content(result,path,movie.file,callbacks,saved);
     num(result,"frames",movie.tracks[Video].visible_samples());
     if (movie.tracks[Video].media_start)
         num(result,"hidden_leading_frames",movie.tracks[Video].first_visible_sample());
@@ -890,7 +1233,22 @@ Json describe(const std::string& path,const Movie& movie,const Callbacks& callba
     return result;
 }
 
-Json serialize(const Inputs& input,const Callbacks& callbacks,uint64_t version=0,bool include_warning=true,bool include_metadata=true) {
+void add_linked_files(Json& result,const std::vector<LinkedFile>& linked,const Callbacks& callbacks) {
+    if (linked.empty()) return;
+    auto* files=json_object_new_array();
+    set(result,"linked_files",files);
+    for (const auto& item:linked) {
+        auto entry=object();
+        str(entry,"name",item.name);
+        num(entry,"track",item.track);
+        num(entry,"bytes",item.file->size());
+        str(entry,"sha256",item.file->identity(callbacks));
+        require(json_object_array_add(files,entry.release())==0,"JSON allocation failed");
+    }
+}
+
+Json serialize(const Inputs& input,const Callbacks& callbacks,uint64_t version=0,bool include_warning=true,bool include_metadata=true,
+               json_object* archived=nullptr) {
     const auto& picture=input.master.tracks[Video];
     const bool mxf=!picture.wrapper.empty();
     if (!version) version=mxf ? mxf_plan_version : picture.picture.is_prores() ? 2 : 3;
@@ -899,20 +1257,9 @@ Json serialize(const Inputs& input,const Callbacks& callbacks,uint64_t version=0
     auto result=object();
     num(result,"version",version);
     if (mxf) str(result,"container","MXF");
-    set(result,"master",describe(input.master_path,input.master,callbacks).release());
-    set(result,"donor",describe(input.donor_path,input.donor,callbacks).release());
-    if (!input.linked.empty()) {
-        auto* files=json_object_new_array();
-        set(result,"linked_files",files);
-        for (const auto& item:input.linked) {
-            auto entry=object();
-            str(entry,"name",item.name);
-            num(entry,"track",item.track);
-            num(entry,"bytes",item.file->size());
-            str(entry,"sha256",item.file->identity(callbacks));
-            require(json_object_array_add(files,entry.release())==0,"JSON allocation failed");
-        }
-    }
+    set(result,"master",describe(input.master_path,input.master,callbacks,archived ? field(archived,"master",json_type_object) : nullptr).release());
+    set(result,"donor",describe(input.donor_path,input.donor,callbacks,archived ? field(archived,"donor",json_type_object) : nullptr).release());
+    add_linked_files(result,input.linked,callbacks);
     const auto first_visible=input.master.tracks[Video].first_visible_sample();
     num(result,"first",input.range.first-first_visible);
     num(result,"end",input.range.end-first_visible);
@@ -952,6 +1299,7 @@ Json serialize(const Inputs& input,const Callbacks& callbacks,uint64_t version=0
     }
     if (include_warning) add_master_warning(result,input.master);
     if (include_metadata) preview_metadata(result,input.master);
+    add_pse_setting(result,!input.pse.empty());
     return result;
 }
 
@@ -981,17 +1329,6 @@ void require_unedited(const std::string& received,const std::string& plan) {
     require(received==plan || received==platform::ascii_json(plan),"stale, edited or noncanonical plan");
 }
 
-std::unique_ptr<Inputs> load_plan_text(const std::string& received,json_object* root,const Callbacks& callbacks) {
-    const auto version=get_num(root,"version");
-    require((version>=1 && version<=3) || (mxf_enabled && version==mxf_plan_version),"Unsupported plan format. Generate a new plan with this copy of Hot/Splice.");
-    auto input=std::make_unique<Inputs>(get_str(field(root,"master",json_type_object),"path"),
-        get_str(field(root,"donor",json_type_object),"path"),
-        Range{get_num(root,"first"),get_num(root,"end"),get_num(root,"donor_first")},callbacks);
-    require_unedited(received,dump(serialize(*input,callbacks,version,has_field(root,"master_timecode_warning"),
-                                             has_field(root,"master_metadata"))));
-    return input;
-}
-
 std::string read_recipe(const File& file) {
     // UTF-16 takes two bytes for each character, plus its byte order mark.
     require(file.size() && file.size()<=2*65536+2,"invalid plan or fix list size");
@@ -1000,6 +1337,92 @@ std::string read_recipe(const File& file) {
     auto text=platform::decode_text({bytes.begin(),bytes.end()});
     require(!text.empty() && text.size()<=65536,"invalid plan or fix list size");
     return text;
+}
+
+// The caller brings digests from an independently saved record. An edited plan
+// cannot supply its own expected digest or substitute a new recipe.
+struct ArchiveVerification {
+    std::string output_hash;
+    Json mapping{nullptr,json_object_put};
+    std::map<std::string,std::string> sources;
+
+    ArchiveVerification(const File& plan,const Callbacks& callbacks)
+        : output_hash(hash(callbacks.request.patch)) {
+        require(plan.identity(callbacks)==hash(callbacks.request.master),
+                "Archive plan SHA-256 differs from the saved digest.");
+        if (callbacks.request.position) {
+            File file(callbacks.request.position);
+            mapping=parse_json(read_recipe(file),json_type_object);
+        }
+    }
+
+    std::string resolve(const std::string& original) {
+        const auto path=mapping && has_field(mapping.get(),original.c_str()) ? get_str(mapping.get(),original.c_str()) : original;
+        require(!path.empty(),"Choose a nonempty archive source path.");
+        return sources.try_emplace(original,absolute(path)).first->second;
+    }
+
+    void check_map() const {
+        if (!mapping) return;
+        json_object_object_foreach(mapping.get(),key,value) {
+            (void)value;
+            require(sources.contains(key),"An archive source map key is not a source path in the saved plan.");
+        }
+    }
+
+    void check_output(const File& file,const Callbacks& callbacks) const {
+        require(file.identity(callbacks)==output_hash,"Archive output SHA-256 differs from the saved digest.");
+    }
+
+    void receipt(Json& result,const File& file,const std::vector<LinkedFile>& linked) const {
+        auto details=object();
+        str(details,"mode","verified_copy_by_content");
+        auto output=object();
+        str(output,"path",absolute(platform::to_utf8(file.path)));
+        num(output,"bytes",file.size());
+        str(output,"sha256",output_hash);
+        set(details,"output",output.release());
+        auto* resolved=json_object_new_array();
+        set(details,"sources",resolved);
+        const auto add=[&](const std::string& original,const std::string& actual) {
+            auto source=object();
+            str(source,"saved_path",original);
+            str(source,"path",actual);
+            require(json_object_array_add(resolved,source.release())==0,"JSON allocation failed");
+        };
+        for (const auto& [original,actual]:sources) add(original,actual);
+        for (const auto& item:linked) add(item.name,platform::to_utf8(item.file->path));
+        set(result,"archive_verification",details.release());
+        set(result,"extended_attributes_verified",json_object_new_boolean(false));
+        set(result,"native_file_flags_verified",json_object_new_boolean(false));
+    }
+
+private:
+    static std::string hash(const char* value) {
+        std::string digest=value ? value : "";
+        require(digest.size()==64 && std::all_of(digest.begin(),digest.end(),[](char c) {
+            return (c>='0' && c<='9') || (c>='a' && c<='f') || (c>='A' && c<='F');
+        }),"Archive verification needs the saved plan and output SHA-256 digests (64 hexadecimal digits each).");
+        for (auto& c:digest) if (c>='A' && c<='F') c=char(c-'A'+'a');
+        return digest;
+    }
+};
+
+std::string source_path(json_object* saved,ArchiveVerification* archive) {
+    const auto path=get_str(saved,"path");
+    return archive ? archive->resolve(path) : path;
+}
+
+std::unique_ptr<Inputs> load_plan_text(const std::string& received,json_object* root,const Callbacks& callbacks,ArchiveVerification* archive=nullptr) {
+    const auto version=get_num(root,"version");
+    require((version>=1 && version<=3) || (mxf_enabled && version==mxf_plan_version),"Unsupported plan format. Generate a new plan with this copy of Hot/Splice.");
+    auto input=std::make_unique<Inputs>(source_path(field(root,"master",json_type_object),archive),
+        source_path(field(root,"donor",json_type_object),archive),
+        Range{get_num(root,"first"),get_num(root,"end"),get_num(root,"donor_first")},callbacks,
+        has_field(root,"pse_not_tested") && json_object_get_boolean(field(root,"pse_not_tested",json_type_boolean)));
+    require_unedited(received,dump(serialize(*input,callbacks,version,has_field(root,"master_timecode_warning"),
+                                             has_field(root,"master_metadata"),archive ? root : nullptr)));
+    return input;
 }
 
 void write_all(platform::Handle fd,const Bytes& bytes,size_t count) {
@@ -1012,35 +1435,56 @@ void write_all(platform::Handle fd,const Bytes& bytes,size_t count) {
 }
 
 struct Map {
-    struct Copy { const File* file; Span source; };
+    using Copy=mxf::Copy;
     std::vector<Copy> copies;
     Bytes metadata;
     uint64_t media_size{};
-#ifdef HOTSPLICE_MXF_WRITE
-    mxf::Layout mxf;
-#endif
 
     explicit Map(const Inputs& input) {
+        const PictureEdit edit{&input.donor,input.range,input.requested};
 #ifdef HOTSPLICE_MXF_WRITE
         if (input.master.mxf) {
-            mxf=mxf::plan_layout(input.master,input.donor,input.range);
-            media_size=mxf.size;
+            build_mxf(input.master,{&edit,1},input.pse);
             return;
         }
 #endif
-        build(input.master,[&](uint64_t frame) {
+        build(input.master,{&edit,1},[&](uint64_t frame) {
             return Copy{input.range.uses_donor(frame)?&input.donor_fd:&input.master_fd,input.video(frame)};
         });
     }
 
     template<class Source>
-    Map(const Movie& master,Source video) { build(master,video); }
+    Map(const Movie& master,std::span<const PictureEdit> edits,Source video,[[maybe_unused]] std::span<const uint64_t> pse) {
+#ifdef HOTSPLICE_MXF_WRITE
+        if (master.mxf) {
+            build_mxf(master,edits,pse);
+            return;
+        }
+#endif
+        build(master,edits,video);
+    }
 
 private:
+#ifdef HOTSPLICE_MXF_WRITE
+    void build_mxf(const Movie& master,std::span<const PictureEdit> edits,std::span<const uint64_t> pse) {
+        auto layout=mxf::plan_layout(master,edits,pse);
+        copies=std::move(layout.copies);
+        media_size=layout.size;
+    }
+#endif
+
     template<class Source>
-    void build(const Movie& master,Source video) {
+    void build(const Movie& master,std::span<const PictureEdit> edits,Source video) {
+        std::optional<h26x::Timing> timing;
+        const auto& track=master.tracks[Video];
+        std::vector<h26x::Sample> samples;
+        if (h26x::partial_join(track,edits)) {
+            samples=h26x::join_pictures(master,edits);
+            timing=h26x::join_timing(track,edits,samples);
+        } else if (track.coded) timing=h26x::plan_timing(track,edits);
+        const auto* times=timing ? &*timing : nullptr;
         std::vector<std::vector<uint64_t>> offsets(master.tracks.size());
-        std::vector<uint32_t> sizes(master.tracks[Video].samples);
+        std::vector<uint32_t> sizes(track.samples);
         struct Item { size_t track; size_t index; const Chunk* chunk; };
         std::vector<Item> items;
         for (size_t j=0;j<master.tracks.size();++j) {
@@ -1052,14 +1496,17 @@ private:
             return a.chunk->bytes.offset<b.chunk->bytes.offset;
         });
         uint64_t pos=master.ftyp.size()+16;
+        auto advance=[&](uint64_t count) {
+            require(count<=uint64_t(INT64_MAX)-pos,"output size overflow");
+            pos+=count;
+            media_size+=count;
+        };
         auto add=[&](const File& file,Span bytes) {
             if (!copies.empty() && copies.back().file==&file &&
                 copies.back().source.offset+copies.back().source.size==bytes.offset)
                 copies.back().source.size+=bytes.size;
             else copies.push_back({&file,bytes});
-            require(bytes.size<=uint64_t(INT64_MAX)-pos,"output size overflow");
-            pos+=bytes.size;
-            media_size+=bytes.size;
+            advance(bytes.size);
         };
         for (const auto& item:items) {
             const auto& chunk=*item.chunk;
@@ -1069,12 +1516,29 @@ private:
                 continue;
             }
             for (uint64_t i=chunk.first;i<uint64_t(chunk.first)+chunk.count;++i) {
-                const auto source=video(i);
-                sizes[i]=uint32_t(source.source.size);
-                add(*source.file,source.source);
+                if (samples.empty()) {
+                    const auto source=video(i);
+                    sizes[i]=uint32_t(source.source.size);
+                    add(*source.file,source.source);
+                    continue;
+                }
+                const auto& sample=samples[i];
+                const auto& movie=*sample.source;
+                const auto span=movie.tracks[Video].frames[sample.index];
+                sizes[i]=uint32_t(span.size);
+                auto from=span.offset;
+                if (sample.retag) {
+                    for (const auto header:h26x::hevc_splice_headers(movie.file,span,track.coded->syntax.length_bytes)) {
+                        add(movie.file,{from,header-from});
+                        copies.push_back({nullptr,{},Bytes{uint8_t(18<<1)}});
+                        advance(1);
+                        from=header+1;
+                    }
+                }
+                add(movie.file,{from,span.offset+span.size-from});
             }
         }
-        metadata=master.mapped_metadata(offsets,sizes).encode();
+        metadata=master.mapped_metadata(offsets,sizes,times).encode();
         if (master.faststart) {
             // All emitted chunk offsets have fixed 64-bit widths, so moving
             // the index ahead of the media does not change the index length.
@@ -1082,7 +1546,7 @@ private:
             for (auto& track:offsets) {
                 for (auto& offset:track) offset+=index_size;
             }
-            metadata=master.mapped_metadata(offsets,sizes).encode();
+            metadata=master.mapped_metadata(offsets,sizes,times).encode();
             require(metadata.size()==index_size,"Movie index size changed while planning faststart output.");
         }
     }
@@ -1091,14 +1555,14 @@ private:
 #ifdef HOTSPLICE_MXF_WRITE
 // One forward pass into an empty file. A picture being replaced is absent from
 // the layout, so its old bytes never enter the new file.
-void copy_mxf(platform::Handle fd,const mxf::Layout& layout,const Callbacks& callbacks) {
+void copy_mxf(platform::Handle fd,const Map& map,const Callbacks& callbacks) {
     Bytes block(1024*1024);
     uint64_t copied=0;
     const auto advance=[&](uint64_t count) {
         copied+=count;
-        callbacks.update(HOTSPLICE_WRITING,copied,layout.size);
+        callbacks.update(HOTSPLICE_WRITING,copied,map.media_size);
     };
-    for (const auto& copy:layout.copies) {
+    for (const auto& copy:map.copies) {
         write_all(fd,copy.built,copy.built.size());
         advance(copy.built.size());
         const auto length=copy.file ? copy.source.size : copy.zeros;
@@ -1112,13 +1576,20 @@ void copy_mxf(platform::Handle fd,const mxf::Layout& layout,const Callbacks& cal
             advance(count);
         }
     }
-    require(copied==layout.size,"MXF copy length differs from its plan");
+    require(copied==map.media_size,"MXF copy length differs from its plan");
 }
 #endif
 
+// Descriptive boxes from outside the index. They go after the media.
+Bytes trailing_metadata(const Movie& movie) {
+    auto bytes=movie.file_meta;
+    bytes.insert(bytes.end(),movie.xmp.begin(),movie.xmp.end());
+    return bytes;
+}
+
 void copy_media(platform::Handle fd,const Inputs& input,const Map& map,const Callbacks& callbacks) {
 #ifdef HOTSPLICE_MXF_WRITE
-    if (input.master.mxf) return copy_mxf(fd,map.mxf,callbacks);
+    if (input.master.mxf) return copy_mxf(fd,map,callbacks);
 #endif
     write_all(fd,input.master.ftyp,input.master.ftyp.size());
     if (input.master.faststart) write_all(fd,map.metadata,map.metadata.size());
@@ -1128,6 +1599,12 @@ void copy_media(platform::Handle fd,const Inputs& input,const Map& map,const Cal
     Bytes block(1024*1024);
     uint64_t copied=0;
     for (const auto& copy:map.copies) {
+        if (!copy.built.empty()) {
+            callbacks.check();
+            write_all(fd,copy.built,copy.built.size());
+            copied+=copy.built.size();
+            callbacks.update(HOTSPLICE_WRITING,copied,map.media_size);
+        }
         for (uint64_t pos=0;pos<copy.source.size;) {
             callbacks.check();
             auto count=std::min<uint64_t>(copy.source.size-pos,block.size());
@@ -1139,12 +1616,13 @@ void copy_media(platform::Handle fd,const Inputs& input,const Map& map,const Cal
         }
     }
     if (!input.master.faststart) write_all(fd,map.metadata,map.metadata.size());
-    write_all(fd,input.master.file_meta,input.master.file_meta.size());
+    const auto trailing=trailing_metadata(input.master);
+    write_all(fd,trailing,trailing.size());
 }
 
 uint64_t output_size(const Inputs& input,const Map& map) {
     if (input.master.mxf) return map.media_size;
-    const auto size=input.master.ftyp.size()+16+map.media_size+map.metadata.size()+input.master.file_meta.size();
+    const auto size=input.master.ftyp.size()+16+map.media_size+map.metadata.size()+trailing_metadata(input.master).size();
     require(size<=uint64_t(INT64_MAX),"The new movie exceeds the supported file size.");
     return size;
 }
@@ -1173,9 +1651,10 @@ void check_attributes(const File& master,const File& output,bool private_candida
 // The full reader has accepted the output already. Its facts must equal the master's.
 void check_mxf_structure(const Movie& master,const Movie& output) {
     require(bool(output.mxf),"The output is not MXF");
-    check_video_compatibility(master,output);
     const auto& a=*master.mxf;
     const auto& b=*output.mxf;
+    require(a.opaque_picture==b.opaque_picture,"MXF picture verification mode differs from the master.");
+    if (!a.opaque_picture) check_video_compatibility(master,output);
     require(output.timecode==master.timecode && output.timecode_frames==master.timecode_frames &&
             output.tracks.size()==master.tracks.size() && output.track_order==master.track_order &&
             a.elements==b.elements && a.partitions.size()==b.partitions.size() && a.packages.size()==b.packages.size() &&
@@ -1189,12 +1668,55 @@ void check_mxf_structure(const Movie& master,const Movie& output) {
 }
 #endif
 
+void check_sound_repair(const Movie& master) {
+    require(!master.mxf || !master.mxf->has_peak_envelope,
+            "This MXF stores a peak level envelope that a sound repair would make wrong. Use a master without one.");
+}
+
 void add_requests(std::vector<SoundRequest>& sounds,const AudioSplice& splice,const AudioSelection& selection) {
     for (const auto& track:splice.resolve_request(selection))
         for (const auto& route:track.routes)
             sounds.push_back({&splice.donor,track.master_track,route.master_channel,route.donor_track,route.donor_channel,
                               track.start,track.end,track.donor_start,track.start ? selection.fade : 0,
                               track.end<track.track_end ? selection.fade : 0});
+}
+
+#ifdef HOTSPLICE_MXF_WRITE
+// Every check of a finished MXF. Takes the edits as requested. MXF shows every stored picture, so no range needs translating.
+void check_mxf(const Movie& master,const Movie& output,std::span<const PictureEdit> pictures,const std::vector<SoundRequest>& sounds,
+               std::span<const DecodeWindow> decode,const Callbacks& callbacks,bool reset_pse=false) {
+    check_mxf_structure(master,output);
+    std::vector<PictureRequest> requests;
+    std::vector<PictureEdit> edits;
+    for (const auto& edit:pictures) {
+        requests.push_back({&edit.donor->file,edit.displayed});
+        edits.push_back({edit.donor,edit.displayed,edit.displayed});
+    }
+    std::vector<SoundChange> changes;
+    for (const auto& sound:sounds) changes.push_back({sound.track,sound.first,sound.end,sound.channel});
+    const bool opaque=master.mxf->opaque_picture;
+    verify_mxf(master.file,output.file,requests,changes,callbacks,reset_pse,opaque);
+    if (!sounds.empty()) prove_mxf_sound(master.file,output.file,sounds,callbacks);
+    if (!opaque) independent_verify_mxf(master,output,edits,decode,changes,callbacks);
+}
+#endif
+
+// The pictures to decode: all of them, or each fix with the picture on either side.
+std::vector<DecodeWindow> decode_windows(std::span<const Range> ranges,uint64_t samples,Verification verification) {
+    if (verification==Verification::FullDecode) return {{0,samples}};
+    std::vector<DecodeWindow> windows;
+    for (const auto& r:ranges) {
+        const DecodeWindow window{r.first-(r.first>0),r.end+(r.end<samples)};
+        if (!windows.empty() && windows.back().end>=window.first) windows.back().end=window.end;
+        else windows.push_back(window);
+    }
+    return windows;
+}
+
+uint64_t decoded_pictures(std::span<const DecodeWindow> windows) {
+    uint64_t decoded=0;
+    for (const auto& window:windows) decoded+=window.end-window.first;
+    return decoded;
 }
 
 uint64_t check(const Inputs& input,const Movie& movie,const Map& map,Verification verification,
@@ -1204,34 +1726,37 @@ uint64_t check(const Inputs& input,const Movie& movie,const Map& map,Verificatio
 #ifdef HOTSPLICE_MXF_WRITE
     if (input.master.mxf) {
         require(output.size()==output_size(input,map),"output length differs from copy map");
-        check_mxf_structure(input.master,movie);
-        // Use the request, not the writer's range. MXF shows every stored picture, so the two must agree.
-        verify_mxf_picture(input.master_fd,input.donor_fd,output,input.requested,callbacks);
-        const uint64_t frames=input.master.tracks[Video].samples;
-        DecodeWindow decode{0,frames};
-        if (verification==Verification::SeamDecode)
-            decode={input.requested.first-(input.requested.first>0),input.requested.end+(input.requested.end<frames)};
-        independent_verify_mxf(input.master,input.donor,movie,input.requested,decode,{},callbacks);
+        const PictureEdit edit{&input.donor,input.requested,input.requested};
+        const auto decode=input.master.tracks[Video].coded ? DecodeWindow{0,0} :
+            decode_windows({&input.requested,1},input.master.tracks[Video].samples,verification).front();
+        check_mxf(input.master,movie,{&edit,1},{},{&decode,1},callbacks,!input.pse.empty());
         input.unchanged();
         output.unchanged();
         return decode.end-decode.first;
     }
 #endif
-    verify_mov_identity(input.master_fd,output,callbacks);
+    const bool coded=input.master.tracks[Video].coded!=nullptr;
+    verify_mov_identity(input.master_fd,output,callbacks,coded);
     require(movie.faststart==input.master.faststart && movie.metadata.encode()==map.metadata &&
-            movie.ftyp==input.master.ftyp && movie.file_meta==input.master.file_meta &&
+            movie.ftyp==input.master.ftyp && movie.file_meta==input.master.file_meta && movie.xmp==input.master.xmp &&
             movie.timecode==input.master.timecode,
             "output metadata, offsets or timecode differ");
     require(output.size()==output_size(input,map),"output length differs from copy map");
-    const auto range=stored_pictures(input.master_fd,{{&input.donor_fd,input.requested}},callbacks).front();
+    const std::vector<PictureRequest> request{{&input.donor_fd,input.requested}};
+    const auto range=stored_pictures(input.master_fd,request,callbacks).front();
     uint64_t samples=input.master.tracks[Video].samples;
     DecodeWindow decode{0,samples};
     if (verification==Verification::SeamDecode)
         decode={range.first-(range.first>0),range.end+(range.end<samples)};
-    independent_verify(input.master,input.donor,movie,range,decode,callbacks);
-    if (input.master.tracks[Video].media_edit || input.donor.tracks[Video].media_edit)
+    if (coded) decode={0,0};
+    const PictureEdit edit{&input.donor,range,input.requested};
+    const auto partial=h26x::partial_join(input.master.tracks[Video],{&edit,1});
+    independent_verify(input.master,movie,edit,decode,callbacks);
+    if (!partial && (input.master.tracks[Video].media_edit || input.donor.tracks[Video].media_edit))
         independent_verify_display(input.master,input.donor,movie,input.requested,callbacks);
     prove_output(input.master_fd,output,true,{},callbacks);
+    if (partial) prove_hevc_join(input.master_fd,output,request,callbacks);
+    else if (coded) prove_coded_pictures(input.master_fd,output,request,callbacks);
     input.unchanged();
     output.unchanged();
     return decode.end-decode.first;
@@ -1241,7 +1766,8 @@ const char* layout_check_name(const Movie& master) {
     return master.mxf ? "mxf_retained_bytes_verified" : "mov_metadata_verified";
 }
 
-const char* verification_name(Verification verification) {
+const char* verification_name(Verification verification,const Movie& master) {
+    if (master.tracks[Video].coded) return "coded-pictures";
     return verification==Verification::FullDecode?"full-decode":"seam-decode";
 }
 
@@ -1407,6 +1933,7 @@ auto verification_gate(Work work) {
 struct Publication {
     Clock::time_point identified,copied,verified,finished;
     uint64_t decoded,candidate_reads;
+    std::string md5;
 };
 
 template<class Write,class Check,class CheckInputs>
@@ -1427,6 +1954,7 @@ Publication publish_verified(Destination& destination,const File& master,uint64_
         check_attributes(master,candidate,true);
         return check_candidate(candidate);
     });
+    auto md5=output_md5(candidate,callbacks);
     auto verified=Clock::now();
     callbacks.phase(HOTSPLICE_PUBLISHING);
     auto ready=destination.prepare_permissions(fd,candidate,master);
@@ -1437,7 +1965,7 @@ Publication publish_verified(Destination& destination,const File& master,uint64_
     destination.check_folder();
     check_inputs();
     destination.publish(candidate);
-    return {identified,copied,verified,Clock::now(),decoded,candidate.read_bytes.load(std::memory_order_relaxed)};
+    return {identified,copied,verified,Clock::now(),decoded,candidate.read_bytes.load(std::memory_order_relaxed),std::move(md5)};
 }
 
 void add_levels(Json& data,const LevelsFinding& levels,bool accepted) {
@@ -1446,10 +1974,54 @@ void add_levels(Json& data,const LevelsFinding& levels,bool accepted) {
         set(data,"levels_accepted",json_object_new_boolean(accepted));
     }
     if (!levels.note.empty()) str(data,"levels_note",levels.note);
+    if (!levels.note_code.empty()) str(data,"levels_note_code",levels.note_code);
+    if (levels.total) {
+        auto coverage=object();
+        str(coverage,"coverage",!levels.checked ? "none" : levels.checked==levels.total ? "all" : "sample");
+        num(coverage,"checked",levels.checked);
+        num(coverage,"inserted",levels.total);
+        set(data,"levels_check",coverage.release());
+    }
+}
+
+// Says in every receipt whether these pictures were decoded, and by what.
+void add_picture_check(Json& data,const PictureCheck& check,bool preview) {
+    if (!check.applies()) return;
+    auto found=object();
+    str(found,"status",!check.requested() ? "not_checked" : preview ? "requested" : "checked");
+    if (check.requested()) {
+        str(found,"decoder",check.name());
+        str(found,"version",check.version());
+        if (!check.path().empty()) str(found,"program",check.path());
+        if (!preview) num(found,"pictures",check.pictures());
+    } else str(found,"reason","No picture check was asked for.");
+    set(data,"picture_check",found.release());
+}
+
+// The one thing inside a new picture that isn't the fix's.
+std::string add_picture_timecode(Json& data,const Movie& master,std::span<const PictureEdit> edits) {
+    if (!master.mxf || !mpeg2::holds_clocks(master.tracks[Video],edits)) return {};
+    constexpr auto note="The new pictures keep the master's timecode inside them. Everything else in them comes from the fix.";
+    str(data,"picture_timecode",note);
+    return std::string(note)+"\n";
+}
+
+std::string picture_check_summary(const PictureCheck& check) {
+    if (!check.applies()) return {};
+    if (!check.requested()) return "Picture check: off. No decoder will look at these pictures. Add --picture-check to turn it on.\n";
+    return "Picture check: "+check.name()+" ("+check.version()+") will decode every picture before the new movie is saved.\n";
+}
+
+std::string levels_coverage(const LevelsFinding& levels) {
+    if (!levels.total) return {};
+    return "Levels check examined "+std::to_string(levels.checked)+" of "+
+           std::to_string(levels.total)+" inserted pictures.";
 }
 
 std::string levels_summary(const LevelsFinding& levels) {
-    return (levels.warning.empty() ? "" : "Warning: "+levels.warning+"\n")+(levels.note.empty() ? "" : levels.note+"\n");
+    const auto coverage=levels_coverage(levels);
+    return (coverage.empty() ? "" : coverage+"\n")+
+           (levels.warning.empty() ? "" : "Warning: "+levels.warning+"\n")+(levels.note.empty() ? "" : levels.note+"\n");
 }
 
 // A levels change can be intended, so it stops for a person's answer. Batches and agents can't give one.
@@ -1458,19 +2030,28 @@ std::optional<Report> unaccepted_levels(const LevelsFinding& levels,const Callba
         (callbacks.editor && callbacks.editor->accepted_levels==levels.warning)) return {};
     auto data=object();
     add_levels(data,levels,false);
-    return Report{dump(data),{},HOTSPLICE_INPUT_REJECTED,levels.warning};
+    return Report{dump(data),levels_coverage(levels),HOTSPLICE_INPUT_REJECTED,levels.warning};
 }
 
 Report write_verify_publish(Destination& destination,const Inputs& input,const Map& map,const LevelsFinding& levels,
-                            Verification verification,Clock::time_point start,const Callbacks& callbacks) {
+                            PictureCheck& pictures,Verification verification,Clock::time_point start,const Callbacks& callbacks) {
     const auto size=output_size(input,map);
     const auto result=publish_verified(destination,input.master_fd,size,callbacks,
         [&](platform::Handle fd) { copy_media(fd,input,map,callbacks); },
-        [&](const File& candidate) { return check(input,Movie(candidate,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING),map,verification,callbacks); },
+        [&](const File& candidate) {
+            const Movie movie(candidate,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING);
+            const auto decoded=check(input,movie,map,verification,callbacks);
+            const PictureEdit edit{&input.donor,input.range,input.requested};
+            pictures.compare(input.master,{&edit,1},movie,callbacks);
+            return decoded;
+        },
         [&] { input.unchanged(); });
     auto data=object();
-    str(data,"verification",verification_name(verification));
+    str(data,"verification",verification_name(verification,input.master));
     num(data,"decoded_frames",result.decoded);
+    add_picture_check(data,pictures,false);
+    const PictureEdit edit{&input.donor,input.range,input.requested};
+    add_picture_timecode(data,input.master,{&edit,1});
     add_picture_contract(data,input.master.tracks[Video]);
     set(data,layout_check_name(input.master),json_object_new_boolean(true));
     if (input.master.mxf) str(data,"advice",check_advice);
@@ -1485,14 +2066,19 @@ Report write_verify_publish(Destination& destination,const Inputs& input,const M
     real(data,"total_s",seconds(start,result.finished));
     num(data,"source_copy_bytes",map.media_size);
     num(data,"output_bytes",size);
+    str(data,"output_md5",result.md5);
     num(data,"master_read_bytes",input.master_fd.read_bytes.load(std::memory_order_relaxed));
     num(data,"donor_read_bytes",input.donor_fd.read_bytes.load(std::memory_order_relaxed));
     num(data,"candidate_read_bytes",result.candidate_reads);
     str(data,"copy_mode","full-write");
     str(data,"credit","Made with Hot/Splice");
     add_levels(data,levels,true);
+    add_pse_setting(data,!input.pse.empty());
+    const auto notes=broadcast_edit_notes(data,input.master,{&edit,1},false);
     callbacks.phase(HOTSPLICE_COMPLETE);
-    return report(data);
+    auto result_report=report(data);
+    if (!notes.empty()) result_report.summary+="\n"+notes;
+    return result_report;
 }
 
 void preview_timecode(std::string& summary,Json& details,const Movie& master,uint64_t first,uint64_t last) {
@@ -1516,14 +2102,9 @@ struct FixDonor {
     FixDonor(std::string name) : path(std::move(name)),file(path) {}
 };
 
-Json file_identity(const std::string& path,const File& file,const Callbacks& callbacks) {
+Json file_identity(const std::string& path,const File& file,const Callbacks& callbacks,json_object* saved=nullptr) {
     auto data=object();
-    str(data,"path",path);
-    str(data,"sha256",file.identity(callbacks));
-    num(data,"bytes",file.size());
-    num(data,"device",file.initial.device);
-    num(data,"inode",file.initial.inode);
-    num(data,"inode_high",file.initial.inode_high);
+    add_source_content(data,path,file,callbacks,saved,true);
     return data;
 }
 
@@ -1541,6 +2122,7 @@ struct ManyInputs {
     std::string path;
     File file;
     Movie master;
+    std::vector<LinkedFile> linked;
     Json plan;
     std::string summary;
     std::map<std::string,FixDonor> donors;
@@ -1549,22 +2131,28 @@ struct ManyInputs {
     // The request as displayed. Verification uses these and leaves the writer's lists alone.
     std::vector<PictureEdit> requested_pictures;
     std::vector<SoundRequest> requested_sounds;
+    std::vector<uint64_t> pse;
 
     ManyInputs(const std::string& name,json_object* edits,bool saved,const Callbacks& callbacks,
-               bool include_warning=true,bool include_metadata=true)
+               bool include_warning=true,bool include_metadata=true,bool reset_pse=false,
+               ArchiveVerification* archive=nullptr,json_object* archived_master=nullptr)
         : path(absolute(name)),file(path),master(read_master(file,callbacks)),plan(object()) {
         const auto count=json_object_array_length(edits);
         require(count>=2 && count<=32,"A fix list needs 2 to 32 edits.");
-        require(!master.mxf,"Several fixes in one pass need a QuickTime MOV master. Repair an MXF one fix at a time.");
+#ifdef HOTSPLICE_MXF_WRITE
+        linked=find_linked_files(path,master,callbacks);
+#endif
         num(plan,"version",4);
-        set(plan,"master",file_identity(path,file,callbacks).release());
+        if (master.mxf) str(plan,"container","MXF");
+        set(plan,"master",file_identity(path,file,callbacks,archived_master).release());
+        add_linked_files(plan,linked,callbacks);
         add_picture_contract(plan,master.tracks[Video]);
         auto* resolved=json_object_new_array();
         set(plan,"edits",resolved);
         for (size_t i=0;i<count;++i) {
             callbacks.check();
             try {
-                resolve(json_object_array_get_idx(edits,i),saved,resolved,callbacks);
+                resolve(json_object_array_get_idx(edits,i),saved,resolved,callbacks,archive);
             } catch (const Failure&) {
                 throw;
             } catch (const std::system_error&) {
@@ -1581,6 +2169,11 @@ struct ManyInputs {
         });
         for (size_t i=1;i<pictures.size();++i)
             require(pictures[i-1].stored.end<=pictures[i].stored.first,"Picture fixes overlap.");
+        if (master.tracks[Video].coded) {
+            h26x::check_joins(pictures);
+            check_whole_runs(master,pictures);
+        }
+        check_layout(master,pictures);
         check_audio_targets();
         if (include_warning) add_master_warning(plan,master);
         if (include_metadata) {
@@ -1590,6 +2183,8 @@ struct ManyInputs {
             if (!saved && dump(plan).size()>=65536)
                 json_object_object_del(plan.get(),"master_metadata");
         }
+        pse=reset_pse_offsets(master,reset_pse,!pictures.empty());
+        add_pse_setting(plan,!pse.empty());
         require(dump(plan).size()<65536,"The resolved fix plan exceeds 64 KiB. Use fewer fixes or shorter paths.");
         unchanged();
     }
@@ -1597,19 +2192,21 @@ struct ManyInputs {
     void unchanged() const {
         file.unchanged();
         for (const auto& [name,source]:donors) source.file.unchanged();
+        for (const auto& item:linked) item.file->unchanged();
     }
 
 private:
-    void resolve(json_object* entry,bool saved,json_object* resolved,const Callbacks& callbacks) {
+    void resolve(json_object* entry,bool saved,json_object* resolved,const Callbacks& callbacks,ArchiveVerification* archive) {
         require(json_object_is_type(entry,json_type_object),"Expected an edit object.");
         const auto kind=get_str(entry,"kind");
         require(kind=="picture" || kind=="audio","Use picture or audio for kind.");
-        const auto name=absolute(saved ? get_str(field(entry,"donor",json_type_object),"path") : get_str(entry,"donor"));
-        auto& source=donors.try_emplace(name,name).first->second;
+        auto* saved_donor=saved ? field(entry,"donor",json_type_object) : nullptr;
+        const auto name=absolute(saved ? get_str(saved_donor,"path") : get_str(entry,"donor"));
+        auto& source=donors.try_emplace(name,archive ? source_path(saved_donor,archive) : name).first->second;
         require(!aliases(file,source.file),"The master and donor must be separate files.");
         auto edit=object();
         str(edit,"kind",kind);
-        if (!source.identity) source.identity=file_identity(name,source.file,callbacks);
+        if (!source.identity) source.identity=file_identity(source.path,source.file,callbacks,archive ? saved_donor : nullptr);
         set(edit,"donor",json_object_get(source.identity.get()));
         summary+="Fix "+std::to_string(json_object_array_length(resolved)+1)+", "+kind+" from "+terminal_text(name)+"\n";
         if (kind=="picture") {
@@ -1624,10 +2221,8 @@ private:
                     range.donor_first<=patch.visible_samples() &&
                     range.end-range.first<=patch.visible_samples()-range.donor_first,"invalid half-open range");
             check_fix_matches(master,donor);
-            const auto offset=target.first_visible_sample();
             requested_pictures.push_back({&donor,{},range});
-            pictures.push_back({&donor,{range.first+offset,range.end+offset,
-                                      range.donor_first+patch.first_visible_sample()},range});
+            pictures.push_back(check_cuts(master,donor,range));
             num(edit,"first",range.first);
             num(edit,"end",range.end);
             num(edit,"donor_first",range.donor_first);
@@ -1645,7 +2240,7 @@ private:
 
     void resolve_audio(json_object* entry,FixDonor& source,Json& edit,bool saved,const Callbacks& callbacks) {
         const auto& picture=master.tracks[Video];
-        require(!picture.picture.is_cineform(),"PCM replacement with CineForm picture is unqualified.");
+        check_sound_repair(master);
         const char* frame_key=saved ? "at_frame" : "at";
         const bool sample=has_field(entry,"at_sample");
         require(sample!=has_field(entry,frame_key) && !(has_field(entry,"at_frame") && has_field(entry,"at")),
@@ -1726,7 +2321,7 @@ struct AudioRegion {
     Span bytes;
     std::vector<size_t> windows;
     uint32_t selected;
-    const PcmFormat* pcm;
+    const Track* track;
 };
 
 struct ManyMap {
@@ -1739,7 +2334,7 @@ struct ManyMap {
     explicit ManyMap(const ManyInputs& input,const Callbacks& callbacks) : size(input.file.size()) {
         if (input.pictures.empty()) original.push_back({&input.file,{0,size}});
         else {
-            picture.emplace(input.master,[&](uint64_t frame) {
+            picture.emplace(input.master,std::span<const PictureEdit>(input.pictures),[&](uint64_t frame) {
                 const auto end=std::upper_bound(input.pictures.begin(),input.pictures.end(),frame,
                     [](uint64_t index,const PictureEdit& edit) { return index<edit.stored.first; });
                 if (end!=input.pictures.begin()) {
@@ -1749,8 +2344,9 @@ struct ManyMap {
                             edit.stored.donor_first+frame-edit.stored.first)};
                 }
                 return Map::Copy{&input.file,input.master.tracks[Video].frames.at(frame)};
-            });
-            size=input.master.ftyp.size()+16+picture->media_size+picture->metadata.size()+input.master.file_meta.size();
+            },input.pse);
+            size=picture->media_size;
+            if (!input.master.mxf) size+=input.master.ftyp.size()+16+picture->metadata.size()+trailing_metadata(input.master).size();
             require(size<=uint64_t(INT64_MAX),"The new movie exceeds the supported file size.");
         }
         build_regions(input,callbacks);
@@ -1778,11 +2374,11 @@ struct ManyMap {
                 for (const auto index:active) {
                     const auto& [splice,window]=windows[index];
                     const auto& edit=splice->edits[window.edit];
-                    const auto& pcm=splice->master_tracks[edit.master_track]->pcm;
-                    require((!region.pcm || region.pcm==&pcm) &&
-                            (from-window.bytes.offset)%pcm.frame_bytes()==0 &&
-                            region.bytes.size%pcm.frame_bytes()==0,"Audio chunk layout is ambiguous.");
-                    region.pcm=&pcm;
+                    const auto* track=splice->master_tracks[edit.master_track];
+                    const auto stride=track->stored_audio_frame_bytes();
+                    require((!region.track || region.track==track) && (from-window.bytes.offset)%stride==0 &&
+                            region.bytes.size%stride==0,"Audio chunk layout is ambiguous.");
+                    region.track=track;
                     for (const auto& route:edit.routes)
                         region.selected|=uint32_t(1)<<route.master_channel;
                 }
@@ -1812,7 +2408,8 @@ struct ManyMap {
             } else write_all(fd,data,count);
             written+=count;
         };
-        if (picture) {
+        const bool boxes=picture && !input.master.mxf;
+        if (boxes) {
             transfer_block(input.master.ftyp,input.master.ftyp.size());
             if (input.master.faststart) transfer_block(picture->metadata,picture->metadata.size());
             Bytes header{0,0,0,1,'m','d','a','t'};
@@ -1821,6 +2418,13 @@ struct ManyMap {
         }
         auto region=regions.begin();
         for (const auto& copy:picture ? picture->copies : original) {
+            transfer_block(copy.built,copy.built.size());
+            for (auto left=copy.zeros;left;) {
+                const auto count=size_t(std::min<uint64_t>(left,block_size));
+                std::fill_n(source.begin(),count,uint8_t(0));
+                transfer_block(source,count);
+                left-=count;
+            }
             for (uint64_t pos=copy.source.offset,end=pos+copy.source.size;pos<end;) {
                 callbacks.check();
                 const bool master_source=copy.file==&input.file;
@@ -1833,7 +2437,7 @@ struct ManyMap {
                     transfer_block(source,count);
                     pos+=count;
                 } else {
-                    const auto width=region->pcm->frame_bytes();
+                    const auto width=region->track->stored_audio_frame_bytes();
                     const auto limit=region->bytes.offset+region->bytes.size;
                     require(limit<=end,"A PCM region crosses a copy boundary.");
                     while (pos<limit) {
@@ -1842,7 +2446,7 @@ struct ManyMap {
                         const auto count=frames*width;
                         copy.file->read(pos,source.data(),count);
                         if (candidate) candidate->read(written,result.data(),count);
-                        else AudioSplice::copy_unselected(*region->pcm,region->selected,frames,source.data(),result.data());
+                        else AudioSplice::copy_unselected(*region->track,region->selected,frames,source.data(),result.data());
                         for (const auto index:region->windows) {
                             const auto& [splice,window]=windows[index];
                             const auto first=window.first+(pos-window.bytes.offset)/width;
@@ -1862,9 +2466,10 @@ struct ManyMap {
                 if (!candidate) callbacks.update(HOTSPLICE_WRITING,written,size);
             }
         }
-        if (picture) {
+        if (boxes) {
             if (!input.master.faststart) transfer_block(picture->metadata,picture->metadata.size());
-            transfer_block(input.master.file_meta,input.master.file_meta.size());
+            const auto trailing=trailing_metadata(input.master);
+            transfer_block(trailing,trailing.size());
         }
         require(written==size && region==regions.end(),"The copy map did not cover the whole fix set.");
     }
@@ -1877,59 +2482,72 @@ uint64_t check_many(const ManyInputs& input,const ManyMap& map,const File& candi
         require(!aliases(candidate,donor.file),"Output aliases a donor.");
     require(candidate.size()==map.size,"The output length differs from the fix plan.");
     Movie output(candidate,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING);
-    verify_mov_identity(input.file,candidate,callbacks);
+#ifdef HOTSPLICE_MXF_WRITE
+    if (input.master.mxf) {
+        // Packed D-10 audio is checked by the independent MXF reader below.
+        if (!input.master.mxf->d10) map.transfer(input,platform::invalid_handle,&candidate,callbacks);
+        std::vector<Range> ranges;
+        for (const auto& edit:input.requested_pictures) ranges.push_back(edit.displayed);
+        const auto decode=input.master.tracks[Video].coded ? std::vector<DecodeWindow>{{0,0}} :
+            decode_windows(ranges,input.master.tracks[Video].samples,verification);
+        check_mxf(input.master,output,input.requested_pictures,input.requested_sounds,decode,callbacks,!input.pse.empty());
+        input.unchanged();
+        candidate.unchanged();
+        return decoded_pictures(decode);
+    }
+#endif
+    const bool coded=input.master.tracks[Video].coded!=nullptr;
+    verify_mov_identity(input.file,candidate,callbacks,coded && !input.pictures.empty());
     map.transfer(input,platform::invalid_handle,&candidate,callbacks);
     auto pictures=input.requested_pictures;
     std::vector<PictureRequest> shown;
     for (const auto& edit:pictures) shown.push_back({&edit.donor->file,edit.displayed});
     const auto stored=stored_pictures(input.file,shown,callbacks);
     for (size_t i=0;i<pictures.size();++i) pictures[i].stored=stored[i];
-    std::vector<DecodeWindow> decode;
-    const auto samples=input.master.tracks[Video].samples;
-    if (verification==Verification::FullDecode) decode.push_back({0,samples});
-    else {
-        for (const auto& edit:pictures) {
-            const auto& r=edit.stored;
-            const DecodeWindow window{r.first-(r.first>0),r.end+(r.end<samples)};
-            if (!decode.empty() && decode.back().end>=window.first) decode.back().end=window.end;
-            else decode.push_back(window);
-        }
-    }
+    const auto decode=coded ? std::vector<DecodeWindow>{{0,0}} : decode_windows(stored,input.master.tracks[Video].samples,verification);
     independent_verify_many(input.master,output,pictures,decode,callbacks);
-    if (input.master.tracks[Video].media_edit ||
+    const auto partial=h26x::partial_join(input.master.tracks[Video],pictures);
+    if (!partial && (input.master.tracks[Video].media_edit ||
         std::any_of(pictures.begin(),pictures.end(),[](const PictureEdit& edit) {
             return edit.donor->tracks[Video].media_edit;
-        }))
+        })))
         independent_verify_display_many(input.master,output,pictures,callbacks);
     prove_output(input.file,candidate,!pictures.empty(),input.requested_sounds,callbacks);
+    if (partial) prove_hevc_join(input.file,candidate,shown,callbacks);
+    else if (coded) prove_coded_pictures(input.file,candidate,shown,callbacks);
     input.unchanged();
     candidate.unchanged();
-    uint64_t decoded=0;
-    for (const auto& window:decode) decoded+=window.end-window.first;
-    return decoded;
+    return decoded_pictures(decode);
 }
 
 Report many_result(const ManyInputs& input,const ManyMap& map,uint64_t decoded,bool preview,const std::string& output,
-                   Verification verification,const LevelsFinding& levels={}) {
+                   const PictureCheck& pictures,Verification verification,const LevelsFinding& levels={},const std::string& md5={},
+                   const ArchiveVerification* archive=nullptr,const File* archive_output=nullptr) {
     auto data=object();
     str(data,"operation","multi-fix");
-    str(data,"verification",verification_name(verification));
+    str(data,"verification",verification_name(verification,input.master));
     num(data,"output_bytes",map.size);
     set(data,"edits",json_object_get(json_object_object_get(input.plan.get(),"edits")));
     if (preview) {
         set(data,"dry_run",json_object_new_boolean(true));
         str(data,"output",output);
     } else {
+        str(data,"output_md5",md5);
         num(data,"decoded_frames",decoded);
         set(data,"media_verified",json_object_new_boolean(true));
-        set(data,"mov_metadata_verified",json_object_new_boolean(true));
+        set(data,layout_check_name(input.master),json_object_new_boolean(true));
     }
+    add_picture_check(data,pictures,preview);
     add_master_warning(data,input.master);
     add_levels(data,levels,!preview);
+    if (archive) archive->receipt(data,*archive_output,input.linked);
     if (preview) preview_metadata(data,input.master);
     const auto& picture=input.master.tracks[Video];
-    std::string notes;
-    if (!picture.picture.is_prores()) {
+    std::string notes=add_picture_timecode(data,input.master,input.pictures);
+    if (input.master.mxf) {
+        str(data,"advice",check_advice);
+        notes+=std::string(check_advice)+"\n";
+    } else if (!picture.picture.is_prores()) {
         describe_picture_support(data,picture);
         if (const auto note=picture_label_note(picture); !note.empty()) notes+=note+"\n";
         notes+=std::string(check_advice)+"\n";
@@ -1943,13 +2561,22 @@ Report many_result(const ManyInputs& input,const ManyMap& map,uint64_t decoded,b
         str(data,"content_light_note",note);
         notes+=note+"\n";
     }
+    const bool sound_touches_parts=std::ranges::any_of(input.requested_sounds,[&](const SoundRequest& sound) {
+        return input.master.mxf && sound.track<input.master.mxf->sounds.size() &&
+               audio_touches_segmentation(input.master,sound.first,sound.end,input.master.mxf->sounds[sound.track].track.pcm.rate);
+    });
+    add_pse_setting(data,!input.pse.empty());
+    const auto broadcast=broadcast_edit_notes(data,input.master,input.requested_pictures,!input.requested_sounds.empty(),sound_touches_parts);
     return {dump(data),preview ? warning_line(input.master)+
-                                metadata_summary(json_object_object_get(data.get(),"master_metadata"))+input.summary+notes+levels_summary(levels)+"Output "+terminal_text(output)+"\nPreview only." :
-                                "Verified the complete fix plan."};
+                                metadata_summary(json_object_object_get(data.get(),"master_metadata"))+input.summary+notes+broadcast+levels_summary(levels)+picture_check_summary(pictures)+"Output "+terminal_text(output)+"\nPreview only." :
+                                (archive ? "Verified the archive copy by content. " : "")+
+                                std::string("Verified the complete fix plan.\n")+"Output MD5 "+md5+"\n"+broadcast+levels_summary(levels)};
 }
 
 Report apply_many(Destination& destination,const ManyInputs& input,const std::string& output,
                   Verification verification,const Callbacks& callbacks) {
+    check_decoder(input.master,verification);
+    PictureCheck pictures(input.master,input.requested_pictures,callbacks);
     ManyMap map(input,callbacks);
     const bool preview=callbacks.request.flags&HOTSPLICE_DRY_RUN;
     const auto levels=compare_levels(input.master,input.pictures,callbacks);
@@ -1957,7 +2584,8 @@ Report apply_many(Destination& destination,const ManyInputs& input,const std::st
         auto snapshot=object();
         set(snapshot,"plan",json_object_get(input.plan.get()));
         str(snapshot,"output",absolute(output));
-        str(snapshot,"verification",verification_name(verification));
+        str(snapshot,"verification",verification_name(verification,input.master));
+        add_picture_check(snapshot,pictures,true);
         const auto directory=destination.directory_identity();
         num(snapshot,"directory_device",directory.device);
         num(snapshot,"directory_inode",directory.inode);
@@ -1972,22 +2600,31 @@ Report apply_many(Destination& destination,const ManyInputs& input,const std::st
         destination.check_preview(map.size);
         input.unchanged();
         callbacks.phase(HOTSPLICE_COMPLETE);
-        return many_result(input,map,0,true,output,verification,levels);
+        return many_result(input,map,0,true,output,pictures,verification,levels);
     }
     if (const auto refusal=unaccepted_levels(levels,callbacks)) return *refusal;
     echo_master_warning(input.master,callbacks);
     const auto publication=publish_verified(destination,input.file,map.size,callbacks,
         [&](platform::Handle fd) { map.transfer(input,fd,nullptr,callbacks); },
-        [&](const File& candidate) { return check_many(input,map,candidate,verification,callbacks); },
+        [&](const File& candidate) {
+            const auto decoded=check_many(input,map,candidate,verification,callbacks);
+            if (pictures.requested())
+                pictures.compare(input.master,input.requested_pictures,Movie(candidate,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING),callbacks);
+            return decoded;
+        },
         [&] { input.unchanged(); });
     callbacks.phase(HOTSPLICE_COMPLETE);
-    return many_result(input,map,publication.decoded,false,output,verification,levels);
+    return many_result(input,map,publication.decoded,false,output,pictures,verification,levels,publication.md5);
 }
 
-std::unique_ptr<ManyInputs> load_many(const std::string& received,json_object* parsed,const Callbacks& callbacks) {
-    auto input=std::make_unique<ManyInputs>(get_str(field(parsed,"master",json_type_object),"path"),
+std::unique_ptr<ManyInputs> load_many(const std::string& received,json_object* parsed,const Callbacks& callbacks,
+                                     ArchiveVerification* archive=nullptr) {
+    auto* master=field(parsed,"master",json_type_object);
+    auto input=std::make_unique<ManyInputs>(source_path(master,archive),
         field(parsed,"edits",json_type_array),true,callbacks,has_field(parsed,"master_timecode_warning"),
-        has_field(parsed,"master_metadata"));
+        has_field(parsed,"master_metadata"),
+        has_field(parsed,"pse_not_tested") && json_object_get_boolean(field(parsed,"pse_not_tested",json_type_boolean)),
+        archive,archive ? master : nullptr);
     require_unedited(received,dump(input->plan));
     return input;
 }
@@ -1995,7 +2632,9 @@ std::unique_ptr<ManyInputs> load_many(const std::string& received,json_object* p
 Report apply_to(Destination& destination,const Inputs& input,const std::string& output,Verification verification,
                 Clock::time_point start,const Callbacks& callbacks,bool editor_echo=false) {
     const bool preview=callbacks.request.flags&HOTSPLICE_DRY_RUN;
+    check_decoder(input.master,verification);
     const PictureEdit edit{&input.donor,input.range,input.requested};
+    PictureCheck pictures(input.master,{&edit,1},callbacks);
     const auto levels=compare_levels(input.master,{&edit,1},callbacks);
     if (callbacks.binding) {
         auto selection=object();
@@ -2003,6 +2642,8 @@ Report apply_to(Destination& destination,const Inputs& input,const std::string& 
         num(selection,"end",input.requested.end);
         num(selection,"donor_first",input.requested.donor_first);
         num(selection,"donor_frames",input.donor.tracks[Video].visible_samples());
+        add_pse_setting(selection,!input.pse.empty());
+        add_picture_check(selection,pictures,true);
         add_picture_contract(selection,input.master.tracks[Video]);
         const auto master_digest=input.master_fd.identity(callbacks);
         const auto donor_digest=input.donor_fd.identity(callbacks);
@@ -2016,7 +2657,8 @@ Report apply_to(Destination& destination,const Inputs& input,const std::string& 
         auto details=object();
         set(details,"dry_run",json_object_new_boolean(true));
         str(details,"output",output);
-        str(details,"verification",verification_name(verification));
+        str(details,"verification",verification_name(verification,input.master));
+        add_picture_check(details,pictures,true);
         num(details,"first_frame",range.first);
         num(details,"end_frame_exclusive",range.end);
         num(details,"donor_first_frame",range.donor_first);
@@ -2035,7 +2677,9 @@ Report apply_to(Destination& destination,const Inputs& input,const std::string& 
         } else preview_timecode(summary,details,input.master,range.first,range.end-1);
         if (input.master.mxf) {
             str(details,"advice",check_advice);
-            summary+="\n  "+picture_profile(picture)+" in "+std::string(picture.wrapper)+". Preserve master identity.\n  "+check_advice;
+            summary+="\n  "+picture_profile(picture)+" in "+std::string(picture.wrapper)+". Preserve master identity.\n  ";
+            if (const auto note=add_picture_timecode(details,input.master,{&edit,1}); !note.empty()) summary+=note+"  ";
+            summary+=check_advice;
         } else if (picture.picture.is_dnx()) {
             describe_picture_support(details,picture);
             summary+="\n  "+picture_profile(picture)+", "+std::to_string(picture.picture.depth)+
@@ -2048,20 +2692,28 @@ Report apply_to(Destination& destination,const Inputs& input,const std::string& 
             summary+="\n  "+cineform_layout(picture)+" QuickTime MOV. Preserve master identity. ";
             summary+=check_advice;
         }
+        else if (picture.coded) {
+            describe_picture_support(details,picture);
+            summary+="\n  "+picture_profile(picture)+" in "+(picture.mp4 ? "MP4" : "MOV")+". Preserve master identity.\n  "+check_advice;
+        }
         if (const auto note=light_level_note(picture); !note.empty()) {
             str(details,"content_light_note",note);
             summary+="\n  "+note;
         }
+        add_pse_setting(details,!input.pse.empty());
+        if (input.master.mxf && input.master.mxf->facts.broadcast.pse && *input.master.mxf->facts.broadcast.pse<=2)
+            set(details,"pse_reset_available",json_object_new_boolean(true));
+        if (const auto notes=broadcast_edit_notes(details,input.master,{&edit,1},false); !notes.empty()) summary+="\n"+notes;
         add_master_warning(details,input.master);
         preview_metadata(details,input.master);
         add_levels(details,levels,false);
-        return {dump(details),warning_line(input.master)+levels_summary(levels)+
+        return {dump(details),warning_line(input.master)+levels_summary(levels)+picture_check_summary(pictures)+
             metadata_summary(json_object_object_get(details.get(),"master_metadata"))+summary+"\nOutput "+terminal_text(output)+"\nPreview only."};
     }
     if (const auto refusal=unaccepted_levels(levels,callbacks)) return *refusal;
     echo_master_warning(input.master,callbacks);
     if (editor_echo) callbacks.editor->echo(picture_selection(input));
-    return write_verify_publish(destination,input,Map(input),levels,verification,start,callbacks);
+    return write_verify_publish(destination,input,Map(input),levels,pictures,verification,start,callbacks);
 }
 
 }
@@ -2093,12 +2745,15 @@ void describe_mxf(Json& result,std::ostringstream& summary,const mxf::Inventory&
         require(json_object_array_add(elements,entry.release())==0,"JSON allocation failed");
         if (!repairable) summary<<"Essence element "<<key<<", "<<element.count<<" KLVs.\n";
     }
+    describe_broadcast(result,summary,media.broadcast);
     if (!media.frames) {
         str(result,"picture_layout_refusal",media.refusal);
         summary<<media.refusal<<'\n';
         return;
     }
     num(result,"unrecognized_metadata_sets",media.unrecognized_metadata_sets);
+    if (media.picture_transfer_characteristic)
+        num(result,"picture_transfer_characteristic",media.picture_transfer_characteristic);
     str(result,"wrapping",media.clip_wrapped ? "clip" : "frame");
     str(result,"picture_coding_ul",mxf::hex(media.coding_ul));
     str(result,"declared_profile",std::string(media.profile));
@@ -2135,6 +2790,41 @@ void describe_mxf(Json& result,std::ostringstream& summary,const mxf::Inventory&
         summary<<"Warning: "<<media.timecode_problem<<'\n';
     }
 }
+
+void set_frames(Json& result,const char* key,const std::vector<uint64_t>& frames) {
+    auto* list=json_object_new_array();
+    set(result,key,list);
+    for (const auto frame:frames) require(json_object_array_add(list,json_object_new_int64(int64_t(frame)))==0,"JSON allocation failed");
+}
+
+void describe_cuts(Json& result,std::ostringstream& summary,const Track& video) {
+    const auto cuts=run_ends(video);
+    auto ends=run_starts(video);
+    const bool open=ends!=cuts;
+    if (cuts_anywhere(video)) {
+        set(result,"every_frame_is_a_cut_point",json_object_new_boolean(true));
+        summary<<"Every picture stands alone, so you can replace any frame.\n";
+        return;
+    }
+    set_frames(result,"cut_points",cuts);
+    uint64_t longest=0;
+    for (size_t i=0;i<cuts.size();++i) longest=std::max(longest,(i+1<cuts.size() ? cuts[i+1] : video.visible_samples())-cuts[i]);
+    num(result,"longest_group_frames",longest);
+    summary<<"Pictures depend on their neighbors, so a fix has to start and end at proven cut points. This movie has "<<cuts.size()
+           <<(cuts.size()==1 ? " group" : " groups")<<" of up to "<<longest<<" frames.\n";
+    if (!open) return;
+    std::erase(ends,uint64_t{0});
+    ends.push_back(video.visible_samples());
+    set_frames(result,"range_end_points",ends);
+    if (video.picture.codec==PictureCodec::H265) {
+        summary<<"Some H.265 groups have different start and end points. Use the listed end points when choosing where the master resumes.\n";
+        return;
+    }
+    summary<<"Some groups also need the one before them (open GOPs). A fix can start at any group, but the frames after it have to "
+             "start with a closed one"<<(ends.size()==1 ? ". This movie has none, so a fix has to run to the end.\n" : ".\n");
+}
+
+bool hdr_transfer(uint16_t transfer) { return transfer==16 || transfer==18; }
 
 Report inspect_movie(const std::string& path,const Movie& movie,bool include_identity,const Callbacks& callbacks) {
     auto result=include_identity ? describe(path,movie,callbacks) : object();
@@ -2177,11 +2867,11 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
         if (track.kind!=Video) ++retained;
         captions|=track.codec=="anc" || track.codec=="vbi" || track.codec=="c608" || track.codec=="c708" || track.codec=="text" || track.codec=="tx3g";
     }
-    const auto hdr_transfer=[](uint16_t transfer) { return transfer==16 || transfer==18; };
-    const auto hdr=hdr_transfer(video.prores_format[2]) ||
-        std::any_of(video.video_extensions.begin(),video.video_extensions.end(),[hdr_transfer](const Atom& atom) {
+    const auto hdr=(movie.mxf && hdr_transfer(movie.mxf->facts.picture_transfer_characteristic)) ||
+        hdr_transfer(video.prores_format[2]) ||
+        std::any_of(video.video_extensions.begin(),video.video_extensions.end(),[](const Atom& atom) {
             return atom.type=="mdcv" || atom.type=="clli" ||
-                   (atom.type=="colr" && hdr_transfer(uint16_t(atom.data[6]<<8 | atom.data[7])));
+                   (atom.type=="colr" && is_numeric_color(atom.data) && hdr_transfer(uint16_t(atom.data[6]<<8 | atom.data[7])));
         });
     set(result,"has_captions_or_subtitles",json_object_new_boolean(captions));
     set(result,"has_hdr_signaling",json_object_new_boolean(hdr));
@@ -2193,7 +2883,7 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
                 require(json_object_array_add(flags,json_object_new_int(value))==0,"JSON allocation failed");
     }
     std::ostringstream summary;
-    summary<<format<<" in "<<(movie.mxf ? video.wrapper : "MOV")<<'\n';
+    summary<<format<<" in "<<(movie.mxf ? video.wrapper : video.mp4 ? "MP4" : "MOV")<<'\n';
     if (movie.mxf) {
         auto layout=object();
         describe_mxf(layout,summary,movie.mxf->facts,true);
@@ -2229,9 +2919,10 @@ Report inspect_movie(const std::string& path,const Movie& movie,bool include_ide
     else summary<<std::fixed<<std::setprecision(3)<<double(numerator)/denominator;
     const auto frames=video.visible_samples();
     summary<<" fps, "<<scan<<'\n'<<frames<<(frames==1 ? " picture frame\n" : " picture frames\n");
+    if (video.coded) describe_cuts(result,summary,video);
     if (clock) summary<<"Picture timecode starts at "<<start<<'\n';
     else summary<<"Use a zero-based frame to place a patch.\n";
-    summary<<warning_line(movie)<<metadata_summary(json_object_object_get(result.get(),"master_metadata"));
+    summary<<warning_line(movie)<<add_color_warnings(result,movie)<<metadata_summary(json_object_object_get(result.get(),"master_metadata"));
     audio_number=0;
     for (const auto index:movie.track_order) {
         const auto& track=movie.tracks[index];
@@ -2283,10 +2974,15 @@ Report inspect(const std::string& path,bool include_identity,const Callbacks& ca
         auto result=object();
         std::ostringstream summary;
         describe_mxf(result,summary,media,false);
+        if (media.frames) {
+            const bool hdr=hdr_transfer(media.picture_transfer_characteristic);
+            set(result,"has_hdr_signaling",json_object_new_boolean(hdr));
+            if (hdr) summary<<"HDR signaling is present. Use a donor with matching color settings.\n";
+        }
         if (include_identity) str(result,"sha256",file.identity(callbacks));
         file.unchanged();
         callbacks.phase(HOTSPLICE_COMPLETE);
-        return {dump(result),summary.str()+"MXF is read-only.\n"};
+        return {dump(result),summary.str()+(mxf_enabled ? "MXF picture repair is unavailable.\n" : "MXF is read-only.\n")};
     }
     if (is_wave(file)) {
         if (callbacks.editor && callbacks.editor->expects_picture())
@@ -2354,20 +3050,54 @@ Report inspect(const std::string& path,bool include_identity,const Callbacks& ca
     return inspect_movie(p,movie,include_identity,callbacks);
 }
 
+Report export_command(const std::string& path,const Callbacks& callbacks) {
+    const File file(absolute(path));
+    const Movie movie(file,callbacks);
+    const auto& video=movie.tracks[Video];
+    constexpr std::array<std::string_view,4> profiles{"apco","apcs","apcn","apch"};
+    const auto profile=std::ranges::find(profiles,video.codec);
+    const auto tag=std::ranges::find(video.video_extensions,"colr",&Atom::type);
+    const Bytes rec709{'n','c','l','c',0,1,0,1,0,1};
+    require(!movie.mxf && !video.mp4 && video.picture.is_prores() && profile!=profiles.end() &&
+            video.picture.scan==PictureScan::Progressive && !video.alpha_mode &&
+            video.prores_format[1]==1 && video.prores_format[2]==1 && video.prores_format[3]==1 &&
+            tag!=video.video_extensions.end() && tag->data==rec709 &&
+            std::ranges::all_of(video.video_extensions,[](const Atom& atom) {
+                return atom.type=="colr" || atom.type=="fiel" || (atom.type=="pasp" && u32(atom.data,0)==u32(atom.data,4));
+            }),
+            "An FFmpeg command is available for progressive Rec. 709 ProRes 422 MOV masters with square pixels. "
+            "Use describe to see this master's settings and match them in your editor.");
+    const auto divisor=std::gcd(video.scale,video.delta);
+    const auto rate=std::to_string(video.scale/divisor)+"/"+std::to_string(video.delta/divisor);
+    const auto size=std::to_string(video.width)+":"+std::to_string(video.height);
+    const auto command="ffmpeg -n -i source.mov -map 0:v:0 -an -map_metadata -1 -map_chapters -1 -write_tmcd 0 "
+        "-c:v prores_ks -profile:v "+std::to_string(profile-profiles.begin())+" -pix_fmt yuv422p10le "
+        "-vf scale="+size+",setsar=1,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709 "
+        "-r "+rate+" -color_range tv -color_primaries bt709 -color_trc bt709 "
+        "-colorspace bt709 -movflags +write_colr hotsplice-fix.mov";
+    auto result=object();
+    str(result,"command",command);
+    set(result,"render_settings",render_settings(video).release());
+    file.unchanged();
+    return {dump(result),command+"\n"};
+}
+
 Report check_donor(const std::string& master_path,const std::string& donor_path,const Callbacks& callbacks) {
     callbacks.phase(HOTSPLICE_PREPARING);
     auto result=object();
     const char* input_role="master";
+    std::string warnings;
     auto refuse=[&](std::string_view code,const std::string& detail,int status,std::string summary) {
         set(result,"compatible",json_object_new_boolean(false));
         str(result,"reason_code",std::string(code));
         str(result,"reason",detail);
-        return Report{dump(result),std::move(summary),status,detail};
+        return Report{dump(result),warnings+summary,status,detail};
     };
     try {
         File master_file(absolute(master_path));
         Movie master(master_file,callbacks);
         const auto& picture=master.tracks[Video];
+        warnings=add_color_warnings(result,master,"Master ");
         set(result,"render_settings",render_settings(picture).release());
         num(result,"master_frames",picture.visible_samples());
         input_role="donor";
@@ -2376,28 +3106,56 @@ Report check_donor(const std::string& master_path,const std::string& donor_path,
             return refuse("same_input","The master and donor refer to the same file.",HOTSPLICE_INPUT_REJECTED,
                           "Choose a separate movie for the replacement.");
         Movie donor(donor_file,callbacks);
+        warnings+=add_color_warnings(result,donor,"Donor ");
         const auto donor_frames=donor.tracks[Video].visible_samples();
         num(result,"donor_frames",donor_frames);
         check_fix_matches(master,donor);
         if (donor_frames>picture.visible_samples())
             return refuse("donor_exceeds_master","The replacement is longer than the master.",HOTSPLICE_INPUT_REJECTED,
                           "The replacement is longer than the master. Export only the pictures you want to replace.");
+        uint64_t earliest=0,latest=picture.visible_samples()-donor_frames;
+        const auto places=latest+1;
+        auto place=" The patch fits from frame 0 through frame "+std::to_string(latest)+".";
+        if (picture.coded) {
+            std::vector<uint64_t> starts;
+            std::string reason;
+            for (const auto start:run_ends(picture)) {
+                callbacks.check();
+                if (start>latest) break;
+                try {
+                    const auto edit=check_cuts(master,donor,{start,start+donor_frames,0});
+                    check_whole_runs(master,{&edit,1});
+                    check_layout(master,{&edit,1});
+                    starts.push_back(start);
+                } catch (const std::runtime_error& error) { reason=error.what(); }
+            }
+            if (starts.empty())
+                return refuse("no_matching_cut_points",reason,HOTSPLICE_INPUT_REJECTED,(cuts_anywhere(picture) ? "The settings match, but this fix can't go into this master. " :
+                                                                                      "The settings match, but the whole fix doesn't fit between two cut points. ")+reason);
+            earliest=starts.front();
+            latest=starts.back();
+            place=" The whole fix fits at "+std::to_string(starts.size())+(starts.size()==1 ? " place, " : " places, the first at ")+
+                  picture_point(master,earliest)+(starts.size()==1 ? "." : " and the last at "+picture_point(master,latest)+".");
+            if (cuts_anywhere(picture) && starts.size()==places) set(result,"every_frame_is_a_cut_point",json_object_new_boolean(true));
+            else set_frames(result,"usable_start_frames",starts);
+        }
         master_file.unchanged();
         donor_file.unchanged();
         set(result,"compatible",json_object_new_boolean(true));
-        num(result,"earliest_start_frame",0);
-        num(result,"latest_start_frame",picture.visible_samples()-donor_frames);
-        num(result,"earliest_end_frame",donor_frames);
-        num(result,"latest_end_frame",picture.visible_samples());
+        num(result,"earliest_start_frame",earliest);
+        num(result,"latest_start_frame",latest);
+        num(result,"earliest_end_frame",earliest+donor_frames);
+        num(result,"latest_end_frame",latest+donor_frames);
         const auto note=light_level_note(picture);
         if (!note.empty()) str(result,"content_light_note",note);
         callbacks.phase(HOTSPLICE_COMPLETE);
-        return {dump(result),"The picture settings match. The patch fits from frame 0 through frame "+
-                             std::to_string(picture.visible_samples()-donor_frames)+"."+(note.empty() ? "" : "\n"+note)};
+        return {dump(result),warnings+"The picture settings match."+place+(note.empty() ? "" : "\n"+note)};
     } catch (const Failure&) {
         throw;
     } catch (const CompatibilityFailure& error) {
         return refuse(error.code,error.what(),HOTSPLICE_INPUT_REJECTED,error.what());
+    } catch (const platform::FileInUse& error) {
+        return refuse(std::string(input_role)+"_unavailable",error.what(),HOTSPLICE_IO_ERROR,error.what());
     } catch (const std::system_error& error) {
         return refuse(std::string(input_role)+"_unavailable",error.what(),HOTSPLICE_IO_ERROR,
                       "Couldn't open the "+std::string(input_role)+". Check the file path and permissions.");
@@ -2437,18 +3195,28 @@ Report resolve_timecode(const std::string& path,Position position,int64_t slate_
     callbacks.phase(HOTSPLICE_COMPLETE);
     return {dump(result),"Frame "+std::to_string(frame)+" at "+label+"."};
 }
-// The plan itself holds only the edit. A levels warning travels beside it as the message.
+// Keep findings outside the canonical plan so a check option can't change its identity.
+Report plan_result(const Json& plan,const LevelsFinding& levels,const Callbacks& callbacks) {
+    if (callbacks.editor && callbacks.editor->plan_findings) {
+        auto findings=object();
+        add_levels(findings,levels,false);
+        callbacks.editor->plan_findings(dump(findings));
+    }
+    return {dump(plan),levels_coverage(levels),HOTSPLICE_OK,levels.warning};
+}
 Report plan(const std::string& m,const std::string& d,uint64_t first,uint64_t end,uint64_t donor_first,
             const Callbacks& callbacks) {
     const bool marked=callbacks.editor && !callbacks.editor->range.in.empty();
     const auto input=marked ? Inputs(m,d,std::nullopt,&callbacks.editor->range,callbacks) :
-                              Inputs(m,d,Range{first,end,donor_first},callbacks);
+                              Inputs(m,d,Range{first,end,donor_first},callbacks,callbacks.request.flags&HOTSPLICE_PSE_NOT_TESTED);
     const auto data=serialize(input,callbacks);
     echo_master_warning(input.master,callbacks);
     preview_plan_metadata(data,callbacks);
+    if (!input.pse.empty() && callbacks.editor && callbacks.editor->advisory)
+        callbacks.editor->advisory("The plan marks the output PSE result Not tested. Run PSE on the repaired programme.");
     if (marked) callbacks.editor->echo(picture_selection(input));
     const PictureEdit edit{&input.donor,input.range,input.requested};
-    return {dump(data),{},HOTSPLICE_OK,compare_levels(input.master,{&edit,1},callbacks).warning};
+    return plan_result(data,compare_levels(input.master,{&edit,1},callbacks),callbacks);
 }
 Report plan_many(const std::string& master,const std::string& fixes,bool fixes_are_text,
                  const char* output,Verification verification,const Callbacks& callbacks) {
@@ -2457,7 +3225,7 @@ Report plan_many(const std::string& master,const std::string& fixes,bool fixes_a
     if (!fixes_are_text) recipe.emplace(fixes);
     const auto text=recipe ? read_recipe(*recipe) : fixes;
     auto list=parse_json(text,json_type_array);
-    ManyInputs input(master,list.get(),false,callbacks);
+    ManyInputs input(master,list.get(),false,callbacks,true,true,callbacks.request.flags&HOTSPLICE_PSE_NOT_TESTED);
     if (recipe) recipe->unchanged();
     if (output) {
         Destination destination{std::string(output)};
@@ -2467,7 +3235,9 @@ Report plan_many(const std::string& master,const std::string& fixes,bool fixes_a
     callbacks.phase(HOTSPLICE_COMPLETE);
     echo_master_warning(input.master,callbacks);
     preview_plan_metadata(input.plan,callbacks);
-    return {dump(input.plan),{},HOTSPLICE_OK,levels.warning};
+    if (!input.pse.empty() && callbacks.editor && callbacks.editor->advisory)
+        callbacks.editor->advisory("The plan marks the output PSE result Not tested. Run PSE on the repaired programme.");
+    return plan_result(input.plan,levels,callbacks);
 }
 
 Report apply(const std::string& path,const std::string& output,Verification verification,
@@ -2539,10 +3309,13 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
     const bool preview=request.flags&HOTSPLICE_DRY_RUN;
     Destination destination{std::string(request.output)};
     File master_file(absolute(request.master)),donor_file(absolute(request.patch));
-    const auto master=read_master(master_file,callbacks);
-    require(!master.tracks[Video].picture.is_cineform(),"PCM replacement with CineForm picture is unqualified.");
-    require(!master.mxf || !master.mxf->has_peak_envelope,
-            "This MXF stores a peak level envelope that a sound repair would make wrong. Use a master without one.");
+    const auto master=read_master(master_file,callbacks,MovieUse::AudioMaster);
+    const bool opaque_picture=master.mxf && master.mxf->opaque_picture;
+    if (opaque_picture && verification==Verification::FullDecode)
+        throw Failure(HOTSPLICE_INVALID_ARGUMENT,"Full decode is unavailable for this picture codec. Omit --full-decode to check byte identity.");
+    if (master.tracks[Video].coded) h26x::check_kept(master.tracks[Video],{});
+    check_decoder(master,verification);
+    check_sound_repair(master);
     AudioSelection selection;
     selection.length=request.end;
     selection.donor_start=request.patch_first;
@@ -2592,17 +3365,18 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
     const bool show_editor_selection=callbacks.editor &&
         (callbacks.editor->alias || (position && !position->editor.empty()) ||
          selection.routes.find_first_not_of("0123456789.,=-")!=selection.routes.npos);
+    const auto picture_range=[&](const AudioEdit& track) {
+        const auto& video=master.tracks[Video];
+        const auto rate=edit.master_tracks[track.master_track]->pcm.rate;
+        const auto frame_for=[&](uint64_t sample) {
+            return audio_sample_frame(sample,video.delta,video.scale,rate);
+        };
+        return std::pair{frame_for(track.start),frame_for(track.end-1)};
+    };
     if (!preview && show_editor_selection) {
         std::string resolved;
         for (const auto& track:edit.edits) {
-            const auto& video=master.tracks[Video];
-            const auto rate=edit.master_tracks[track.master_track]->pcm.rate;
-            const auto frame_for=[&](uint64_t sample) {
-                return uint64_t(av_rescale_rnd(int64_t(sample),video.scale,
-                                               int64_t(rate)*video.delta,AV_ROUND_DOWN));
-            };
-            const auto first=selection.start_picture.value_or(frame_for(track.start));
-            const auto last=std::max(first,frame_for(track.end-1));
+            const auto [first,last]=picture_range(track);
             if (!resolved.empty()) resolved+='\n';
             resolved+="Master audio track "+std::to_string(track.master_track+1)+", samples "+
                 std::to_string(track.start)+" through "+std::to_string(track.end-1)+
@@ -2621,28 +3395,23 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
             edit.write([&](const Bytes& bytes,size_t count) { write_all(fd,bytes,count); },callbacks);
         },
         [&](const File& candidate) {
-            edit.verify(candidate,selection,callbacks);
+#ifdef HOTSPLICE_MXF_WRITE
+            if (!master.mxf || !master.mxf->d10)
+#endif
+                edit.verify(candidate,selection,callbacks);
             std::vector<SoundRequest> sounds;
             add_requests(sounds,edit,selection);
 #ifdef HOTSPLICE_MXF_WRITE
             if (master.mxf) {
-                std::vector<SoundChange> changes;
-                for (const auto& sound:sounds) {
-                    if (changes.empty() || changes.back().track!=sound.track) changes.push_back({sound.track,sound.first,sound.end,{}});
-                    changes.back().channels.push_back(sound.channel);
-                }
-                const Movie delivered(candidate,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING);
-                check_mxf_structure(master,delivered);
-                verify_mxf_sound(master_file,candidate,changes,callbacks);
-                prove_mxf_sound(master_file,candidate,sounds,callbacks);
-                const uint64_t frames=full_decode ? master.tracks[Video].samples : 0;
-                independent_verify_mxf(master,master,delivered,{0,0,0},{0,frames},changes,callbacks);
+                const DecodeWindow decode{0,full_decode ? master.tracks[Video].samples : 0};
+                check_mxf(master,Movie(candidate,callbacks,MovieUse::AudioMaster,HOTSPLICE_VERIFYING),{},sounds,{&decode,1},callbacks);
                 if (selection.fade) metrics=edit.measure_fades(&candidate,callbacks);
-                return frames;
+                return decode.end;
             }
 #endif
             verify_mov_identity(master_file,candidate,callbacks);
             prove_output(master_file,candidate,false,sounds,callbacks);
+            if (master.tracks[Video].coded) prove_coded_pictures(master_file,candidate,{},callbacks);
             independent_verify_picture(master,Movie(candidate,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING),full_decode,callbacks);
             if (selection.fade) metrics=edit.measure_fades(&candidate,callbacks);
             return uint64_t(full_decode ? master.tracks[Video].samples : 0);
@@ -2652,12 +3421,18 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
     if (preview) {
         set(receipt,"dry_run",json_object_new_boolean(true));
         str(receipt,"output",request.output);
-        str(receipt,"verification",verification_name(verification));
+        if (!opaque_picture) str(receipt,"verification",verification_name(verification,master));
         preview_metadata(receipt,master);
     }
     str(receipt,"operation","audio");
+    constexpr auto picture_note="Picture copied unchanged, not checked.";
+    if (opaque_picture) {
+        str(receipt,"verification","retained-bytes");
+        str(receipt,"picture_note",picture_note);
+    }
     add_master_warning(receipt,master);
-    const bool advise=!master.mxf && master.tracks[Video].picture.is_dnx();
+    const auto& codec=master.tracks[Video].picture;
+    const bool advise=!master.mxf && (codec.is_dnx() || codec.is_cineform());
     if (advise) describe_picture_support(receipt,master.tracks[Video]);
     if (master.mxf) {
         str(receipt,"container",std::string(master.tracks[Video].wrapper));
@@ -2683,6 +3458,7 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
     }
     if (edit.wave && edit.wave->time_reference) num(receipt,"donor_bext_time_reference",*edit.wave->time_reference);
     if (!preview) {
+        str(receipt,"output_md5",result.md5);
         num(receipt,"decoded_frames",result.decoded);
         set(receipt,layout_check_name(master),json_object_new_boolean(true));
     }
@@ -2706,14 +3482,7 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
         num(fields,"first_sample",track.start);
         num(fields,"end_sample_exclusive",track.end);
         num(fields,"donor_first_sample",track.donor_start);
-        const auto& video=master.tracks[Video];
-        const auto rate=edit.master_tracks[track.master_track]->pcm.rate;
-        const auto frame_for=[&](uint64_t sample) {
-            return uint64_t(av_rescale_rnd(int64_t(sample),video.scale,
-                                           int64_t(rate)*video.delta,AV_ROUND_DOWN));
-        };
-        const auto first=selection.start_picture.value_or(frame_for(track.start));
-        const auto last=std::max(first,frame_for(track.end-1));
+        const auto [first,last]=picture_range(track);
         if (preview && show_editor_selection)
             summary+="\n  Picture "+picture_point(master,first)+" through "+picture_point(master,last)+".";
         std::string timecode_summary;
@@ -2762,6 +3531,10 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
         }
         require(json_object_array_add(edits,fields.release())==0,"JSON allocation failed");
     }
+    const bool sound_touches_parts=std::ranges::any_of(edit.edits,[&](const AudioEdit& track) {
+        return audio_touches_segmentation(master,track.start,track.end,edit.master_tracks[track.master_track]->pcm.rate);
+    });
+    const auto broadcast=broadcast_edit_notes(receipt,master,{},true,sound_touches_parts);
     str(receipt,"credit","Made with Hot/Splice");
     if (preview) { master_file.unchanged(); donor_file.unchanged(); }
     callbacks.phase(HOTSPLICE_COMPLETE);
@@ -2769,11 +3542,14 @@ Report splice_audio(const hotsplice_request_v1& request,std::optional<Position> 
         if (selection.fade) summary+="\nOverlapping sounds can cancel each other during a fade. Listen to both joins.";
         if (advise) summary+="\n"+std::string(check_advice);
         if (master.mxf) summary+="\n"+std::string(check_advice);
+        if (opaque_picture) summary+="\n"+std::string(picture_note);
         return {dump(receipt),warning_line(master)+
-            metadata_summary(json_object_object_get(receipt.get(),"master_metadata"))+summary+"\nOutput "+terminal_text(request.output)+"\nPreview only."};
+            metadata_summary(json_object_object_get(receipt.get(),"master_metadata"))+summary+"\n"+broadcast+"Output "+terminal_text(request.output)+"\nPreview only."};
     }
-    return {dump(receipt),selection.fade ? "Wrote and verified the new master with the requested audio fades. Use --json for the processed ranges." :
-                                         "Wrote and verified the new master with an exact audio patch."};
+    return {dump(receipt),std::string(selection.fade ? "Wrote and verified the new master with the requested audio fades. Use --json for the processed ranges.\n" :
+                                         "Wrote and verified the new master with an exact audio patch.\n")+
+                          (opaque_picture ? std::string(picture_note)+"\n" : std::string{})+
+                          "Output MD5 "+result.md5+"\n"+broadcast};
 }
 
 Report verify(const std::string& path,const std::string& output,Verification verification,
@@ -2781,33 +3557,49 @@ Report verify(const std::string& path,const std::string& output,Verification ver
     callbacks.phase(HOTSPLICE_PREPARING);
     File recipe(path);
     auto text=read_recipe(recipe);
+    std::optional<ArchiveVerification> archive;
+    if (callbacks.request.flags&HOTSPLICE_ARCHIVE_VERIFY) archive.emplace(recipe,callbacks);
+    auto* archived=archive ? &*archive : nullptr;
     trim_plan(text);
     auto parsed=parse_json(text,json_type_object);
     if (get_num(parsed.get(),"version")==4) {
-        auto input=load_many(text,parsed.get(),callbacks);
+        auto input=load_many(text,parsed.get(),callbacks,archived);
+        if (archive) archive->check_map();
         recipe.unchanged();
+        check_decoder(input->master,verification);
+        PictureCheck pictures(input->master,input->requested_pictures,callbacks);
         File file(output);
         callbacks.phase(HOTSPLICE_VERIFYING);
         ManyMap map(*input,callbacks);
         const auto decoded=verification_gate([&] {
+            if (archive) archive->check_output(file,callbacks);
             const auto frames=check_many(*input,map,file,verification,callbacks);
-            check_attributes(input->file,file,false);
+            if (pictures.requested())
+                pictures.compare(input->master,input->requested_pictures,Movie(file,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING),callbacks);
+            if (!archive) check_attributes(input->file,file,false);
             file.unchanged();
             return frames;
         });
+        const auto md5=output_md5(file,callbacks);
         callbacks.phase(HOTSPLICE_COMPLETE);
-        return many_result(*input,map,decoded,false,output,verification);
+        return many_result(*input,map,decoded,false,output,pictures,verification,{},md5,archived,&file);
     }
-    auto input=load_plan_text(text,parsed.get(),callbacks);
+    auto input=load_plan_text(text,parsed.get(),callbacks,archived);
+    if (archive) archive->check_map();
     recipe.unchanged();
+    check_decoder(input->master,verification);
+    const PictureEdit edit{&input->donor,input->range,input->requested};
+    PictureCheck pictures(input->master,{&edit,1},callbacks);
     File file(output);
     callbacks.phase(HOTSPLICE_VERIFYING);
     std::string mismatch;
     auto decoded=verification_gate([&] {
+        if (archive) archive->check_output(file,callbacks);
         Movie movie(file,callbacks,MovieUse::Picture,HOTSPLICE_VERIFYING);
         const auto frames=check(*input,movie,Map(*input),verification,callbacks);
+        pictures.compare(input->master,{&edit,1},movie,callbacks);
         try {
-            check_attributes(input->master_fd,file,false);
+            if (!archive) check_attributes(input->master_fd,file,false);
         } catch (const AttributeMismatch& error) {
             mismatch=error.what();
         }
@@ -2816,19 +3608,28 @@ Report verify(const std::string& path,const std::string& output,Verification ver
         return frames;
     });
     auto data=object();
-    str(data,"verification",verification_name(verification));
+    str(data,"verification",verification_name(verification,input->master));
     num(data,"decoded_frames",decoded);
+    add_picture_check(data,pictures,false);
+    add_picture_timecode(data,input->master,{&edit,1});
     add_picture_contract(data,input->master.tracks[Video]);
     set(data,"media_verified",json_object_new_boolean(true));
     set(data,layout_check_name(input->master),json_object_new_boolean(true));
     set(data,"extended_attributes_verified",json_object_new_boolean(mismatch.empty()));
     set(data,"native_file_flags_verified",json_object_new_boolean(false));
+    add_pse_setting(data,!input->pse.empty());
+    const auto broadcast=broadcast_edit_notes(data,input->master,{&edit,1},false);
+    if (mismatch.empty()) str(data,"output_md5",output_md5(file,callbacks));
+    if (archive) archive->receipt(data,file,input->linked);
     callbacks.phase(HOTSPLICE_COMPLETE);
     if (!mismatch.empty()) {
         str(data,"file_attribute_difference",mismatch);
         return {dump(data),"The media matched. A file attribute differs from the master. Use --json for details.",
                 HOTSPLICE_VERIFICATION_FAILED,std::move(mismatch)};
     }
-    return report(data);
+    auto result=report(data);
+    if (archive) result.summary="Verified the archive copy by content. "+result.summary;
+    if (!broadcast.empty()) result.summary+="\n"+broadcast;
+    return result;
 }
 }

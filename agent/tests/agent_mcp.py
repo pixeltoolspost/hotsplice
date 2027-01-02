@@ -20,7 +20,8 @@ from mcp.client.stdio import stdio_client
 
 ENTRY = Path(__file__).resolve().parents[2] / "agent" / "hotsplice_agent.py"
 BINARY, MASTER, DONOR, INCOMPATIBLE, DF, *QC_CLOCK = (Path(value).resolve() for value in sys.argv[1:])
-# An MXF pair runs the same picture workflow. A fix list needs a MOV master.
+# An MXF or MP4 pair runs the same picture workflow. An MP4 refuses a sound fix.
+# An H.264 or H.265 pair needs every picture to be a keyframe, because the ranges here are short.
 EXT = MASTER.suffix
 if QC_CLOCK and len(QC_CLOCK) != 2:
     raise SystemExit("Supply both the inherited-timecode master and its picture donor.")
@@ -79,6 +80,8 @@ async def exercise(project, state):
                 result = subprocess.run([BINARY, "--json", *args], capture_output=True, check=False)
                 return json.loads(result.stdout)
 
+            picture = native("describe", project / f"master{EXT}")["result"]["picture"]
+            can_decode = picture["codec"] not in ("H.264", "H.265")
             for name in ("inspect", "describe"):
                 expected = native(name, project / f"master{EXT}")
                 if "path" in expected["result"]:
@@ -129,7 +132,7 @@ async def exercise(project, state):
             original = project / f"donor{EXT}"
             donor_data = original.read_bytes()
             offset, size = 0, len(donor_data)
-            while EXT == ".mov" and offset < len(donor_data):
+            while EXT != ".mxf" and offset < len(donor_data):
                 size, kind = struct.unpack_from(">I4s", donor_data, offset)
                 assert size >= 8
                 if kind == b"mdat":
@@ -165,13 +168,28 @@ async def exercise(project, state):
             approve(command, plan_id)
             job = await terminal((await call("apply", plan_id=plan_id))["job_id"])
             assert job["state"] == "succeeded", job
+            notice = "Earlier QC results, such as photosensitivity or loudness tests, and any sidecar checksum no longer describe the new file."
+            assert job["result"]["native"]["repair_notice"] == notice, job
+            shown = subprocess.run([*command, "job-status", job["job_id"]], capture_output=True, timeout=30, check=True)
+            assert shown.stdout.count(notice.encode()) == 1, shown
             await call("apply", "approval_used", plan_id=plan_id)
             job = await terminal((await call("verify", plan_id=plan_id))["job_id"])
             assert job["state"] == "succeeded" and job["result"]["destination"] == f"corrected{EXT}", job
+            assert "repair_notice" not in job["result"]["native"], job
             print(f"Plan, safety controls, terminal approval, apply and verify took {time.monotonic() - started:.2f} s")
 
+            # Only a named decoder is accepted, never a path that an agent chose.
+            await call("plan", "invalid_arguments", **fields, destination=f"checked{EXT}", picture_check="/tmp/ffmpeg")
+            job = await terminal((await call("plan", **fields, destination=f"checked{EXT}", picture_check="ffmpeg"))["job_id"])
+            if can_decode:
+                assert job["state"] == "failed" and "decodes this master's pictures itself" in job["error"]["message"], job
+            else:
+                assert job["result"]["picture_check"]["decoder"] == "FFmpeg", job
+            if not can_decode:
+                job = await terminal((await call("plan", **fields, destination=f"decoded{EXT}", full_decode=True))["job_id"])
+                assert job["state"] == "failed" and "decoder" in job["error"]["message"], job
             cancel_id = (await plan(**fields, destination=f"cancelled{EXT}",
-                                    full_decode=True))["plan_id"]
+                                    full_decode=can_decode))["plan_id"]
             approve(command, cancel_id)
             job_id = (await call("apply", plan_id=cancel_id))["job_id"]
             cancellation = await call("cancel_job", job_id=job_id)
@@ -186,7 +204,7 @@ async def exercise(project, state):
                 audio.writeframes(b"\x01\x02\x03" * 256)
             fixes = project / "repairs.json"
             edits = [
-                {"kind": "picture", "donor": f"donor{EXT}", "first": 2, "end": 5, "donor_first": 1},
+                {"kind": "picture", "donor": f"donor{EXT}", "first": 2, "end": 5, "donor_first": 1 if can_decode else 2},
                 {"kind": "audio", "donor": "dialogue.wav", "at_sample": 200, "donor_first": 0, "samples": 128, "map": "1.2=1.1"},
             ]
             request = dict(master=f"master{EXT}", fixes=fixes.name, destination=f"multi{EXT}")
@@ -195,9 +213,9 @@ async def exercise(project, state):
             assert rejected["state"] == "failed" and rejected["error"]["code"] == "invalid_path", rejected
             fixes.write_text(json.dumps(edits))
             planned = await terminal((await call("plan_many", **request))["job_id"])
-            if EXT == ".mxf":
-                assert planned["state"] == "failed" and "one fix at a time" in json.dumps(planned), planned
-                print("PASS a fix list for an MXF master is refused with the reason")
+            if EXT == ".mp4":
+                assert planned["state"] == "failed" and planned["error"]["code"] == "cli_refused", planned
+                print("PASS a sound fix for an MP4 master is refused:", planned["error"]["message"])
                 return
             assert planned["state"] == "succeeded", planned
             all_fixes = planned["result"]

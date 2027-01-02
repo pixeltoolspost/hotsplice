@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "mxf.hpp"
 #include "engine.hpp"
+#include "codecs/h26x.hpp"
+#include "codecs/jpeg2000.hpp"
 #include "codecs/prores.hpp"
 #include "codecs/vc3.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <optional>
 #include <set>
@@ -127,7 +130,7 @@ struct Batch {
 Batch batch(View bytes,size_t stride,size_t limit) {
     const auto count=number(bytes,0,4);
     const auto stored_stride=number(bytes,4,4);
-    require((stored_stride==stride || (!count && !stored_stride)) &&
+    require((stored_stride==stride || !count) && // an empty array may state any entry size
             count<=limit && count*stride==bytes.size()-8,
             "Invalid MXF array count, stride or extent.");
     return {bytes.subspan(8),stride};
@@ -139,7 +142,7 @@ Partition read_partition(const File& file,const Klv& klv) {
     Partition p{.pack=klv,.containers={}};
     p.major=uint16_t(number(bytes,0,2));
     p.minor=uint16_t(number(bytes,2,2));
-    p.kag=uint32_t(number(bytes,4,4));
+    p.kag=std::max(uint32_t(number(bytes,4,4)),uint32_t(1)); // zero means the writer stated no grid (ST 377-1, 6.4.1)
     p.current=number(bytes,8,8);
     p.previous=number(bytes,16,8);
     p.footer=number(bytes,24,8);
@@ -151,7 +154,6 @@ Partition read_partition(const File& file,const Klv& klv) {
     p.pattern=label(bytes,64);
     const auto containers=batch(View(bytes).subspan(80),16,max_elements);
     for (size_t i=0;i<containers.size();++i) p.containers.push_back(label(containers.at(i)));
-    require(p.kag!=0,"Invalid MXF partition KAG of zero.");
     require(p.header_bytes<=file.size()-klv.end() &&
             p.index_bytes<=file.size()-klv.end()-p.header_bytes,"MXF partition region extends beyond end of input.");
     return p;
@@ -260,6 +262,7 @@ void check_primer(const Primer& primer) {
 
 struct Set {
     uint8_t kind;
+    UL key;
     Bytes bytes;
     Fields fields;
 };
@@ -304,7 +307,7 @@ void read_set(Graph& graph,const File& file,const Klv& klv) {
     }
     const auto id=label(field(fields,0x3c0a,16));
     if (!structural) ++graph.unrecognized;
-    require(!all_zero(id) && graph.sets.emplace(id,Set{structural ? klv.key[14] : uint8_t(0),std::move(bytes),std::move(fields)}).second,
+    require(!all_zero(id) && graph.sets.emplace(id,Set{structural ? klv.key[14] : uint8_t(0),unversioned(klv.key),std::move(bytes),std::move(fields)}).second,
             "Duplicate or zero MXF metadata instance UID.");
 }
 
@@ -399,23 +402,30 @@ struct Regions {
 
 bool closed(const Partition& p) { return p.pack.key[14]==2 || p.pack.key[14]==4; }
 
+std::set<UL> container_families(const Partition& partition) {
+    std::set<UL> families;
+    for (const auto& container:partition.containers) families.insert(unversioned(container));
+    return families;
+}
+
 void validate_partitions(const File& file,const Scan& scan) {
     const auto& parts=scan.partitions;
     const auto& header=parts.front();
     const auto& footer=parts.back();
     supported(header.pack.start==0,"The file has extra data before its MXF header (a run-in).");
     supported(scan.inventory.pattern!="other","Only self-contained OP1a and OP-Atom files with one clip are supported.");
-    supported(parts.size()>=2 && footer.pack.key[13]==4 && scan.rip.has_value(),
-              "Incomplete MXF: a closed footer and final RIP are required.");
+    supported(parts.size()>=2 && footer.pack.key[13]==4,"Incomplete MXF: a closed footer is required.");
+    supported(scan.rip.has_value(),"This MXF has no list of its partitions (RIP) at the end, and Hot/Splice needs one.");
     supported(header.pack.key[14]==4 && footer.pack.key[14]==4,"The file was not finalized. It has an open or incomplete partition.");
     std::map<uint32_t,uint64_t> streams;
     for (size_t i=0;i<parts.size();++i) {
         const auto& p=parts[i];
         require(p.pack.key[13]==(i ? i+1==parts.size() ? 4 : 3 : 2),"Invalid MXF partition order.");
+        supported(p.pack.key[14]!=0x11,"This MXF has a generic stream partition, which Hot/Splice cannot repair.");
         supported(closed(p),"The file was not finalized. It has an open or incomplete partition.");
         supported(p.major==1 && (p.minor==2 || p.minor==3),"Unsupported MXF partition version.");
-        require(p.pattern==header.pattern && std::set(p.containers.begin(),p.containers.end())==
-                    std::set(header.containers.begin(),header.containers.end()),"MXF partition labels disagree.");
+        require(unversioned(p.pattern)==unversioned(header.pattern) && container_families(p)==container_families(header),
+                "MXF partition labels disagree.");
         require(p.current==p.pack.start && p.previous==(i ? parts[i-1].current : 0) &&
                 (p.footer==footer.pack.start || (!p.footer && i+1<parts.size() && p.pack.key[14]!=4) || !p.footer),
                 "MXF partition offsets or chain disagree.");
@@ -483,6 +493,40 @@ Graph read_metadata(const File& file,const Scan& scan,const Regions& regions) {
             "Missing or invalid MXF header primer.");
     require(scan.partitions.front().header_bytes<=max_metadata,"Invalid MXF header metadata region.");
     graph.primer=read_primer(file.read(scan.klvs[first].value.offset,size_t(scan.klvs[first].value.size)));
+    // Cinema picture labels need a package-specific refusal even when the primer has the Interop variant.
+    // This is only a refusal: ordinary files still go through the unchanged strict primer check.
+    constexpr UL jpeg2000{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x02,0x02,0x03,0x01};
+    const auto coding_tag=graph.primer.find(0x3201);
+    if (coding_tag!=graph.primer.end() && unversioned(coding_tag->second)==unversioned(property_labels.at(0x3201))) {
+        for (auto k=first+1;k<last;++k) {
+            const auto& item=scan.klvs[k];
+            const auto kind=item.key[14];
+            if (!prefix(unversioned(item.key),unversioned(local_prefix),14) ||
+                (kind!=0x27 && kind!=0x28 && kind!=0x29 && kind!=0x51) || item.value.size>max_metadata) continue;
+            try {
+                const auto bytes=file.read(item.value.offset,size_t(item.value.size));
+                std::optional<UL> found;
+                size_t at=0, count=0;
+                while (at<bytes.size()) {
+                    require(++count<=max_fields,"Too many MXF local fields.");
+                    const auto tag=number(bytes,at,2), length=number(bytes,at+2,2);
+                    at+=4;
+                    const auto value=slice(bytes,at,size_t(length));
+                    if (tag==0x3201) {
+                        require(!found && length==16,"Invalid MXF picture coding label.");
+                        found=unversioned(label(value));
+                    }
+                    at+=size_t(length);
+                }
+                if (!found) continue;
+                const auto coding=*found;
+                supported(!prefix(coding,jpeg2000,14) || coding[14]!=1 || coding[15]<3 || coding[15]>0x10,
+                          "This JPEG 2000 is made for a cinema package (DCP), which lists a checksum for each file. Hot/Splice can't repair one.");
+            } catch (const Unsupported&) { throw; }
+              catch (const std::system_error&) { throw; }
+              catch (const std::exception&) { /* The ordinary metadata checks report malformed sets. */ }
+        }
+    }
     check_primer(graph.primer);
     std::vector<size_t> originals;
     for (auto k=first;k<last;++k)
@@ -508,8 +552,12 @@ Graph read_metadata(const File& file,const Scan& scan,const Regions& regions) {
     return graph;
 }
 
-bool picture_key(const UL& key) { return essence(key) && key[12]==0x15; }
-bool sound_key(const UL& key) { return essence(key) && key[12]==0x16; }
+constexpr std::array<uint8_t,4> d10_picture_number{5,1,1,0},d10_sound_number{6,1,0x10,0};
+bool d10_element(const UL& key,const std::array<uint8_t,4>& track) {
+    return essence(key) && key[8]==0x0d && key[9]==1 && std::equal(track.begin(),track.end(),key.begin()+12);
+}
+bool picture_key(const UL& key) { return (essence(key) && key[12]==0x15) || d10_element(key,d10_picture_number); }
+bool sound_key(const UL& key) { return (essence(key) && key[12]==0x16) || d10_element(key,d10_sound_number); }
 bool data_key(const UL& key) { return essence(key) && key[12]==0x17; }
 bool system_item(const UL& key) {
     return prefix(key,partition_prefix,5) && std::equal(key.begin()+8,key.begin()+12,essence_prefix.begin()+8) &&
@@ -528,6 +576,14 @@ uint32_t find_picture_stream(const Scan& scan,const Regions& regions) {
     return sid;
 }
 
+constexpr UL package_set{0x06,0x0e,0x2b,0x34,0x02,0x43,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x02}; // then an item count
+
+// A package metadata set counts its items in the last byte of its key, so one element can have several keys. Sony cameras
+// add a recording mark to the first frame's set.
+bool same_element(const UL& a,const UL& b) {
+    return a==b || (prefix(unversioned(a),package_set,15) && prefix(unversioned(b),package_set,15));
+}
+
 // A content package is every KLV from one leading element to the next. All must repeat one element order.
 void read_packages(Scan& scan,const Regions& regions,uint32_t sid,Document& out) {
     std::vector<UL> order;
@@ -537,9 +593,9 @@ void read_packages(Scan& scan,const Regions& regions,uint32_t sid,Document& out)
         for (auto k=section.first;k<section.last;++k) {
             const auto& klv=scan.klvs[k];
             if (fill(klv.key)) continue;
-            supported(essence(klv.key) ? klv.key[12]>=0x15 && klv.key[12]<=0x17 : system_item(klv.key),
+            supported(essence(klv.key) ? picture_key(klv.key) || sound_key(klv.key) || data_key(klv.key) : system_item(klv.key),
                       "Unsupported MXF item in the picture stream.");
-            const bool leads=order.empty() || klv.key==order.front();
+            const bool leads=order.empty() || same_element(klv.key,order.front());
             if (leads) {
                 require(out.packages.empty() || element==order.size(),"MXF content packages differ in their elements.");
                 out.packages.push_back({k,section.stream+(klv.start-section.start)});
@@ -550,7 +606,7 @@ void read_packages(Scan& scan,const Regions& regions,uint32_t sid,Document& out)
                 require(element==0 || std::ranges::find(order,klv.key)==order.end(),"MXF content package repeats an element.");
                 order.push_back(klv.key);
                 require(order.size()<=max_elements,"MXF essence element count limit exceeded.");
-            } else require(element<order.size() && order[element]==klv.key,"MXF content packages differ in their elements.");
+            } else require(element<order.size() && same_element(order[element],klv.key),"MXF content packages differ in their elements.");
             ++element;
         }
         require(element==order.size(),"MXF partition divides a content package.");
@@ -593,7 +649,7 @@ Segment read_segment(const File& file,const Klv& klv,uint32_t sid,uint32_t index
     if (fields.contains(0x3f0a)) {
         const auto entries=batch(field(fields,0x3f0a),11+4*result.slices,max_klvs);
         result.entries=Bytes(entries.entries.begin(),entries.entries.end());
-        require(entries.size()==result.duration || !entries.size(),"MXF index entry count disagrees with duration.");
+        supported(entries.size()==result.duration || !entries.size(),"The MXF index doesn't have one entry for each picture.");
     }
     require(result.step ? result.entries.empty() && !result.slices : result.duration && !result.entries.empty(),
             "Invalid MXF index segment mode or duration.");
@@ -625,20 +681,20 @@ std::vector<Segment> read_index(const File& file,const Callbacks& callbacks,cons
     for (const auto& segment:segments) {
         require(segment.start==next && bool(segment.step)==bool(segments.front().step) &&
                 segment.step==segments.front().step,"MXF index segments overlap, leave a gap or change mode.");
+        require(segment.duration<=max_klvs-next,"MXF index duration exceeds the edit-unit limit.");
         next+=segment.duration;
         require(segment.duration || segments.size()==1,"An open-ended MXF index needs a single segment.");
     }
     return segments;
 }
 
-struct IndexEntry { uint64_t offset; View slices; };
+struct IndexEntry { uint64_t offset; View slices; std::array<uint8_t,3> seek{}; };
 
 IndexEntry index_entry(const Segment& segment,uint64_t unit) {
-    if (segment.step) return {unit*segment.step,{}};
+    if (segment.step) return {unit*segment.step,{},{}};
     const auto stride=11+4*segment.slices;
     const auto entry=View(segment.entries).subspan(size_t(unit-segment.start)*stride,stride);
-    supported(!entry[0] && !entry[1],"Unsupported MXF index temporal or key-frame offset.");
-    return {number(entry,3,8),entry.subspan(11)};
+    return {number(entry,3,8),entry.subspan(11),{entry[0],entry[1],entry[2]}};
 }
 
 void check_frame_index(const Callbacks& callbacks,const Scan& scan,const std::vector<Segment>& segments,Document& out) {
@@ -659,6 +715,7 @@ void check_frame_index(const Callbacks& callbacks,const Scan& scan,const std::ve
                 require(entry.offset==out.stream_bytes,"The final MXF index entry disagrees with the stream length.");
                 continue;
             }
+            if (!segment.step) out.seeks.push_back(entry.seek);
             const auto& package=out.packages[size_t(i)];
             require(entry.offset==package.stream,"MXF index offset disagrees with essence.");
             const auto start=scan.klvs[package.first].start;
@@ -684,6 +741,8 @@ void check_frame_index(const Callbacks& callbacks,const Scan& scan,const std::ve
     }
 }
 
+constexpr auto reordered="The MXF index says that these pictures depend on each other.";
+
 // Clip wrapping stores every picture in one KLV. Index offsets count from its value.
 void split_clip(const File& file,const Scan& scan,const std::vector<Segment>& segments,uint64_t duration,Document& out) {
     supported(out.packages.size()==1 && out.elements.size()==1,"MXF clip wrapping needs a single picture KLV.");
@@ -699,7 +758,11 @@ void split_clip(const File& file,const Scan& scan,const std::vector<Segment>& se
     }
     std::vector<uint64_t> offsets;
     for (const auto& segment:segments)
-        for (auto i=segment.start;i<segment.start+segment.duration;++i) offsets.push_back(index_entry(segment,i).offset);
+        for (auto i=segment.start;i<segment.start+segment.duration;++i) {
+            const auto entry=index_entry(segment,i);
+            supported(!entry.seek[0] && !entry.seek[1],reordered);
+            offsets.push_back(entry.offset);
+        }
     // Media Composer can fill the KLV with zeros after the last picture. Its last index entry marks where they start.
     constexpr uint64_t max_padding=1024*1024;
     const auto padding=value.size-std::min(offsets.back(),value.size);
@@ -739,8 +802,10 @@ const Set* linked_descriptor(const Graph& graph,const Set& root,uint32_t track,b
 // Descriptor properties a fix must share with its master, keyed by UL so that
 // dynamic local tags compare. Instance identity, duration, links and locators
 // belong to each file.
+constexpr UL sub_descriptors{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x06,0x01,0x01,0x04,0x06,0x10};
 void append_contract(const Graph& graph,const Set& set,Bytes& contract,unsigned depth=0) {
-    constexpr UL sub_descriptors{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x06,0x01,0x01,0x04,0x06,0x10,0,0};
+    // What the MPEG-2 encoder happened to do with its groups. read_group_limits() keeps new groups inside it.
+    constexpr UL mpeg2_groups{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x04,0x01,0x06,0x02,0x01};
     // Avid's private total of all picture bytes, unversioned like the other keys here.
     constexpr UL avid_image_size{0xa0,0x24,0,0x60,0x94,0xeb,0x75,0,0xce,0x2a,0xca,0x4f,0x51,0xab,0x11,0xd3};
     supported(depth<4,"MXF descriptors are nested too deeply.");
@@ -750,14 +815,23 @@ void append_contract(const Graph& graph,const Set& set,Bytes& contract,unsigned 
         require(mapping!=graph.primer.end(),"MXF descriptor property is missing from the primer.");
         if (tag==0x3c0a || tag==0x0102 || tag==0x3002 || tag==0x3006 || tag==0x2f01) continue;
         const auto ul=unversioned(mapping->second);
+        if (prefix(ul,mpeg2_groups,13) && (ul[13]==2 || ul[13]==3 || (ul[13]>=6 && ul[13]<=9))) continue;
         if (ul!=avid_image_size) ordered.emplace(ul,std::pair{tag,value});
     }
     for (const auto& [ul,property]:ordered) {
         contract.insert(contract.end(),ul.begin(),ul.end());
         if (ul==sub_descriptors) {
             const auto references=batch(property.second,16,max_sets);
-            append32(contract,uint32_t(references.size()));
-            for (size_t i=0;i<references.size();++i) append_contract(graph,graph.any(references.at(i)),contract,depth+1);
+            Bytes children;
+            append32(children,uint32_t(references.size()));
+            for (size_t i=0;i<references.size();++i) {
+                Bytes child;
+                append_contract(graph,graph.any(references.at(i)),child,depth+1);
+                append32(children,uint32_t(child.size()));
+                children.insert(children.end(),child.begin(),child.end());
+            }
+            append32(contract,uint32_t(children.size()));
+            contract.insert(contract.end(),children.begin(),children.end());
             continue;
         }
         append32(contract,uint32_t(property.second.size()));
@@ -765,7 +839,46 @@ void append_contract(const Graph& graph,const Set& set,Bytes& contract,unsigned 
     }
 }
 
+mpeg2::Limits read_group_limits(const Graph& graph,const Set& set) {
+    constexpr UL property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x04,0x01,0x06,0x02,0x01};
+    // In registry order: one sequence, constant B-frames (3), closed groups (6), equal groups, longest group, most B-frames.
+    std::array<uint64_t,16> values{};
+    for (const auto& [tag,value]:set.fields) {
+        const auto mapping=graph.primer.find(tag);
+        require(mapping!=graph.primer.end(),"MXF descriptor property is missing from the primer.");
+        const auto ul=unversioned(mapping->second);
+        if (prefix(ul,property,13) && ul[13]<values.size() && value.size()<=2) values[ul[13]]=number(value,0,value.size());
+    }
+    return {values[6]!=0,values[2] || values[3] || values[7],uint32_t(values[8]),uint32_t(values[9])};
+}
+
+// ST 386 assigns parallel coding and frame-wrapped container labels to the six D-10 variants.
+unsigned d10_coding(const UL& coding) {
+    constexpr UL base{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x02,0x02,0x01,0x02,0x01};
+    return prefix(unversioned(coding),base,15) && coding[15]>=1 && coding[15]<=6 ? coding[15] : 0;
+}
+
+bool d10_mapping(const UL& container,unsigned variant) {
+    constexpr UL base{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0d,0x01,0x03,0x01,0x02,0x01};
+    return prefix(unversioned(container),base,14) && container[14]==variant && container[15]==1;
+}
+
 struct Codec { PictureCodec codec; uint32_t cid; std::string_view fourcc; bool is_444; };
+
+constexpr UL mpeg_coding{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x02,0x02,0x01};
+
+// ST 381-3 High 4:2:2 Intra. Both sized UHD modes and the Sony VBR sample use this generic label.
+bool uhd_avc_intra(const UL& ul) {
+    return prefix(ul,mpeg_coding,13) && ul[13]==0x32 && ul[14]==0x30 && ul[15]==1;
+}
+
+bool hd_avc_intra(const UL& ul) {
+    return prefix(ul,mpeg_coding,13) && ul[13]==0x32 && (ul[14]==0x21 || ul[14]==0x31 || ul[14]==0x32);
+}
+
+bool avc_opaque_audio_candidate(const UL& ul) {
+    return prefix(ul,mpeg_coding,13) && (ul[13]==0x31 || ul[13]==0x32) && !hd_avc_intra(ul);
+}
 
 Codec picture_coding(const UL& coding) {
     constexpr UL dnx{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x02,0x02,0x71};
@@ -778,9 +891,23 @@ Codec picture_coding(const UL& coding) {
         return {cid>=1270 ? PictureCodec::DnxHR : PictureCodec::DnxHD,cid,{},false};
     }
     constexpr UL avid_prores{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0e,0x04,0x02,0x01,0x02,0x11};
+    // Main and 4:2:2 profile at the high levels, as whole pictures or in groups. IMX has its own labels.
+    if (d10_coding(coding)) return {PictureCodec::Mpeg2,0,{},false};
+    if (prefix(ul,mpeg_coding,13) && ul[13]>=3 && ul[13]<=5 && (ul[14]==2 || ul[14]==3)) return {PictureCodec::Mpeg2,0,{},false};
+    if (hd_avc_intra(ul) || uhd_avc_intra(ul)) return {PictureCodec::AvcIntra,0,{},false};
+    constexpr UL jpeg2000{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x02,0x02,0x03,0x01};
+    if (prefix(ul,jpeg2000,14)) {
+        supported(ul[14]!=8,"High-throughput JPEG 2000 (HTJ2K) can't be repaired. An IMF package lists a checksum for each file.");
+        // The other lists of a package hold a checksum of each file, so one new file would break the package.
+        supported(ul[14]==1,"This JPEG 2000 is made for an IMF package, which lists a checksum for each file. Hot/Splice can't repair one.");
+        supported(ul[15]<3 || ul[15]>0x10,"This JPEG 2000 is made for a cinema package (DCP), which lists a checksum for each file. Hot/Splice can't repair one.");
+        return {PictureCodec::Jpeg2000,0,{},false};
+    }
+    supported(!avc_opaque_audio_candidate(ul),"H.264 in MXF needs to be AVC-Intra 50, 100, 200 or a supported UHD intra mode.");
+    supported(!prefix(ul,mpeg_coding,13) || ul[13]>=0x20,"This MPEG-2 profile can't be repaired. Use a supported XDCAM or D-10/IMX export.");
     supported(!prefix(ul,avid_prores,14),"Avid's own form of ProRes MXF can't be repaired. Export ProRes in MXF OP1a.");
     constexpr std::string_view types[]{"apco","apcs","apcn","apch","ap4h","ap4x"};
-    supported(prefix(ul,prores,14) && ul[14]>=1 && ul[14]<=std::size(types) && !ul[15],"The picture is not DNxHD, DNxHR or ProRes.");
+    supported(prefix(ul,prores,14) && ul[14]>=1 && ul[14]<=std::size(types) && !ul[15],"The picture is not DNxHD, DNxHR, ProRes, XDCAM MPEG-2, D-10/IMX, AVC-Intra or JPEG 2000.");
     return {PictureCodec::ProRes,0,types[ul[14]-1],ul[14]>=5};
 }
 
@@ -788,37 +915,293 @@ uint32_t optional_integer(const Fields& fields,uint16_t tag,size_t size,uint32_t
     return fields.contains(tag) ? uint32_t(integer(fields,tag,size)) : fallback;
 }
 
+uint16_t picture_transfer_characteristic(const Graph& graph,const Fields& descriptor) {
+    const auto property=unversioned(property_labels.at(0x3210)); // TransferCharacteristic
+    constexpr UL rec709{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x01,0x01,0x01,0x02};
+    constexpr UL pq{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x01,0x01,0x01,0x0a};
+    constexpr UL hlg{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x01,0x01,0x01,0x0b};
+    for (const auto& [tag,label_ul]:graph.primer) {
+        if (unversioned(label_ul)!=property || !descriptor.contains(tag)) continue;
+        const auto transfer=unversioned(label(field(descriptor,tag,16)));
+        if (transfer==rec709) return 1;
+        if (transfer==pq) return 16;
+        if (transfer==hlg) return 18;
+    }
+    return 0;
+}
+
+// ST 381-3 AVCSubDescriptor properties use dynamic local tags. Match their registered ULs.
+struct AvcDescriptor {
+    std::map<unsigned,uint32_t> values;
+
+    uint32_t get(unsigned property,uint32_t fallback=0) const {
+        const auto it=values.find(property);
+        return it==values.end() ? fallback : it->second;
+    }
+};
+
+AvcDescriptor read_avc_descriptor(const Graph& graph,const Fields& picture) {
+    constexpr UL avc_property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x04,0x01,0x06,0x06,0x01};
+    AvcDescriptor out;
+    bool found=false;
+    for (const auto& [tag,value]:picture) {
+        const auto ul=unversioned(graph.primer.at(tag));
+        if (ul!=sub_descriptors) continue;
+        const auto references=batch(value,16,max_sets);
+        for (size_t i=0;i<references.size();++i) {
+            const auto& child=graph.any(references.at(i));
+            if (child.kind!=0x6e) continue;
+            require(!found,"The UHD AVC MXF declares more than one AVC subdescriptor.");
+            found=true;
+            for (const auto& [child_tag,bytes]:child.fields) {
+                const auto key=unversioned(graph.primer.at(child_tag));
+                if (!prefix(key,avc_property,13) || key[14] || key[15]) continue;
+                const auto property=key[13];
+                if (property<3 || property>0x11) continue;
+                const auto size=property==8 || property==9 ? 2u : property==0x0b ? 4u : 1u;
+                require(bytes.size()==size && out.values.emplace(property,uint32_t(number(bytes,0,size))).second,
+                        "The UHD AVC subdescriptor has an invalid or duplicated field.");
+            }
+        }
+    }
+    require(found,"The UHD AVC MXF needs an AVC subdescriptor.");
+    return out;
+}
+
+void check_uhd_avc_color(const Graph& graph,const Fields& picture,const h26x::Stream& stream,bool sony_sdr) {
+    const auto& syntax=stream.syntax;
+    std::map<UL,View> properties;
+    for (const auto& [tag,value]:picture)
+        require(properties.emplace(unversioned(graph.primer.at(tag)),value).second,
+                "The UHD AVC descriptor repeats a picture property.");
+    const auto color_property=[&](uint16_t tag) { return properties.find(unversioned(property_labels.at(tag))); };
+    constexpr UL color_label{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x01,0x01,0x01};
+    const auto has_color=[&](uint16_t tag,unsigned family,unsigned code) {
+        const auto property=color_property(tag);
+        if (property==properties.end()) return false;
+        require(property->second.size()==16,"Invalid UHD AVC colour label size.");
+        const auto ul=unversioned(label(property->second));
+        return prefix(ul,color_label,12) && ul[12]==family && ul[13]==code && !ul[14] && !ul[15];
+    };
+    require(!syntax.full_range && integer(picture,0x3304,4)==64 && integer(picture,0x3305,4)==940 &&
+            integer(picture,0x3306,4)==897,"The UHD AVC pictures and MXF descriptor need matching limited range.");
+    if (sony_sdr && !syntax.video_signal) {
+        // This Sony mode omits video-signal VUI, leaving the default limited range.
+        // Only the descriptor specifies BT.709 transfer, and neither side specifies primaries or matrix.
+        require(has_color(0x3210,1,2) && color_property(0x3219)==properties.end() && color_property(0x321a)==properties.end(),
+                "The Sony XAVC-I colour description differs from the supported SDR mode.");
+    } else {
+        const auto transfer=syntax.transfer_characteristics;
+        const bool bt709=syntax.color_primaries==1;
+        require((bt709 || syntax.color_primaries==9) && has_color(0x3219,3,bt709 ? 3 : 4),
+                "UHD AVC colour primaries differ between the pictures and MXF descriptor.");
+        require(syntax.matrix_coefficients==(bt709 ? 1u : 9u) && has_color(0x321a,2,bt709 ? 2 : 6),
+                "UHD AVC matrix coefficients differ between the pictures and MXF descriptor.");
+        require((transfer==1 && (has_color(0x3210,1,2) || has_color(0x3210,1,4))) ||
+                (!bt709 && ((transfer==14 && has_color(0x3210,1,9)) || (transfer==16 && has_color(0x3210,1,10)) ||
+                            (transfer==18 && has_color(0x3210,1,11)))),
+                "UHD AVC transfer characteristics differ between the pictures and MXF descriptor.");
+    }
+    constexpr UL mastering{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x04,0x20,0x04,0x01,0x01};
+    std::array<View,4> mastering_fields{};
+    constexpr std::array<size_t,4> mastering_sizes{12,4,4,4};
+    for (const auto& [ul,value]:properties) {
+        if (!prefix(ul,mastering,13)) continue;
+        require(ul[13]>=1 && ul[13]<=4 && !ul[14] && !ul[15],"Unknown UHD AVC mastering display property.");
+        const auto index=ul[13]-1;
+        require(mastering_fields[index].empty() && value.size()==mastering_sizes[index],
+                "Invalid or duplicated UHD AVC mastering display property.");
+        mastering_fields[index]=value;
+    }
+    const bool hdr=syntax.transfer_characteristics==16 || syntax.transfer_characteristics==18;
+    const bool has_mastering=std::ranges::any_of(mastering_fields,[](View value) { return !value.empty(); });
+    bool first_mastering=false;
+    for (size_t index=0;index<stream.display_settings.size();++index) {
+        const View settings=stream.display_settings[index];
+        bool seen_mastering=false,seen_light=false,seen_transfer=false;
+        for (size_t at=0;at<settings.size();) {
+            const auto type=number(settings,at,4);
+            const auto size=size_t(number(settings,at+4,4));
+            const auto payload=slice(settings,at+8,size);
+            at+=8+size;
+            if (type==137) {
+                // MXF writes RGB and AVC writes GBR. Both use the same units for chromaticity and luminance.
+                require(hdr && !seen_mastering && size==24 &&
+                        mastering_fields[0].size()==12 && equal(mastering_fields[0].first(4),payload.subspan(8,4)) &&
+                        equal(mastering_fields[0].subspan(4),payload.first(8)) &&
+                        equal(mastering_fields[1],payload.subspan(12,4)) && equal(mastering_fields[2],payload.subspan(16,4)) &&
+                        equal(mastering_fields[3],payload.subspan(20,4)) && number(payload,16,4)>number(payload,20,4),
+                        "UHD AVC mastering display metadata differs between the pictures and MXF descriptor.");
+                seen_mastering=true;
+            } else if (type==144) {
+                require(hdr && !seen_light && size==4 && number(payload,0,2)>=number(payload,2,2),
+                        "Invalid UHD AVC content light levels.");
+                seen_light=true;
+            } else if (type==147) {
+                require(!seen_transfer && size==1 && payload.front()==syntax.transfer_characteristics,
+                        "An alternate UHD AVC transfer message disagrees with the picture transfer.");
+                seen_transfer=true;
+            } else supported(type!=148,"UHD AVC with ambient viewing metadata can't be repaired.");
+        }
+        if (index==stream.pictures.front().display_settings) first_mastering=seen_mastering;
+    }
+    require(!has_mastering || first_mastering,"The UHD AVC MXF mastering display metadata needs a matching first-picture message.");
+}
+
+std::string_view check_uhd_avc(const Graph& graph,const Set& descriptor,const Track& video,Rate edit_rate) {
+    constexpr Rate rates[]{{24000,1001},{25,1},{30000,1001},{50,1},{60000,1001}};
+    const auto& picture=descriptor.fields;
+    const auto& stream=*video.coded;
+    const auto& syntax=stream.syntax;
+    supported(descriptor.kind==0x28 && integer(picture,0x320c,1)==0 &&
+              integer(picture,0x3202,4)==video.height && integer(picture,0x3203,4)==video.width &&
+              video.height==2160 && (video.width==3840 || video.width==4096) &&
+              syntax.coded_width==video.width && syntax.coded_height==video.height && !syntax.fields && !syntax.buffer_model &&
+              syntax.profile==122 && syntax.constraint_flags==0x10 && video.picture.depth==10 &&
+              video.picture.chroma==PictureChroma::Yuv422,
+              "UHD AVC needs progressive 2160-line High 4:2:2 Intra pictures at 10 bits.");
+    const auto rate=std::ranges::find_if(rates,[&](Rate candidate) { return same_rate(candidate,edit_rate); });
+    supported(rate!=std::end(rates),"Unsupported UHD AVC frame rate.");
+    edit_rate=*rate;
+    require(syntax.fixed_frame_rate && syntax.tick_units &&
+            uint64_t(syntax.time_scale)*edit_rate[1]==2*uint64_t(syntax.tick_units)*edit_rate[0],
+            "The UHD AVC picture timing disagrees with the MXF frame rate.");
+    require(std::ranges::all_of(stream.pictures,[](const auto& frame) { return frame.settings; }),
+            "Every UHD AVC picture needs its SPS and PPS before the slices.");
+    supported(std::ranges::none_of(stream.pictures,[](const auto& frame) {
+        return frame.carried&(h26x::BroadcastData|h26x::Unrecognized);
+    }),"UHD AVC with unqualified data inside the pictures can't be repaired.");
+    const auto avc=read_avc_descriptor(graph,picture);
+    require(avc.get(0x0a)==syntax.profile && avc.get(0x0c,syntax.constraint_flags)==syntax.constraint_flags &&
+            avc.get(4,1)==1 && avc.get(8,1)==1 && !avc.get(9),
+            "The UHD AVC subdescriptor disagrees with the intra picture profile.");
+    // ITU-T H.264 Annex A limits for progressive High 4:2:2 at levels 5.1 and 5.2.
+    const auto blocks=uint64_t(video.width/16)*(video.height/16);
+    const auto max_blocks_per_second=syntax.level==51 ? 983040u : 2073600u;
+    require((syntax.level==51 || syntax.level==52) && avc.get(0x0d)==syntax.level &&
+            blocks*edit_rate[0]<=uint64_t(max_blocks_per_second)*edit_rate[1],
+            "The UHD AVC level disagrees with the pictures, MXF descriptor or frame rate.");
+    const auto maximum_rate=avc.get(0x0b);
+    const auto at_rate=[&](Span frame,uint32_t bits_per_second) {
+        return frame.size*8*edit_rate[0]<=uint64_t(bits_per_second)*edit_rate[1];
+    };
+    constexpr uint32_t level_nal_bitrate=240000*4800;
+    require(std::ranges::all_of(video.frames,[&](Span frame) {
+        return at_rate(frame,level_nal_bitrate) && (!maximum_rate || at_rate(frame,maximum_rate));
+    }),"The UHD AVC picture sizes exceed the declared bitrate or level.");
+
+    // The coding UL is shared. Identify the sized modes from every essence element.
+    const auto fixed_size=[&](uint64_t bytes) {
+        return std::ranges::all_of(video.frames,[&](Span frame) { return frame.size==bytes; });
+    };
+    const bool class300=fixed_size(1260032);
+    const bool class480=fixed_size(2009600);
+    // The observed Sony 250 Mb/s mode declares 1,250,304 bytes per 25 Hz edit unit as its maximum.
+    const bool sony_vbr=video.width==4096 && same_rate(edit_rate,{25,1}) && maximum_rate==250060800;
+    supported(class300 || class480 || sony_vbr,"The UHD AVC picture sizes and descriptor do not identify a supported class.");
+    check_uhd_avc_color(graph,picture,stream,sony_vbr && !class300 && !class480);
+    return class300 ? "AVC-Intra 300" : class480 ? "AVC-Intra 480" : "AVC-Intra (XAVC-I 250 Mb/s)";
+}
+
+void read_picture_timeline(const Fields& descriptor,Rate edit_rate,Document& out) {
+    if (descriptor.contains(0x3002))
+        require(integer(descriptor,0x3002,8)==out.pictures.size(),"MXF descriptor container duration disagrees.");
+    require(same_rate(rate(field(descriptor,0x3001,8)),edit_rate),"MXF descriptor sample rate disagrees with the picture track.");
+    auto& video=out.video;
+    video.kind=Video;
+    video.scale=edit_rate[0];
+    video.delta=edit_rate[1];
+    video.samples=uint32_t(out.pictures.size());
+    video.duration=video.display_duration=out.pictures.size()*uint64_t(video.delta);
+    video.frames=std::move(out.pictures);
+    out.pictures.clear();
+}
+
+void read_opaque_picture(const Scan& scan,const Regions& regions,const Set& descriptor,const UL& picture,
+                         uint32_t sid,Rate edit_rate,Document& out) {
+    const auto container=unversioned(label(field(descriptor.fields,0x3004,16)));
+    constexpr UL avc_mapping{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0d,0x01,0x03,0x01,0x02,0x10};
+    supported(out.facts.pattern=="OP1a" && !out.clip_wrapped && prefix(container,avc_mapping,14) &&
+              container[14]>=0x60 && container[14]<0x70 && container[15]==1 &&
+              prefix(unversioned(picture),unversioned(essence_prefix),12) && picture[14]==5 &&
+              (descriptor.kind==0x28 || descriptor.kind==0x29 || descriptor.kind==0x51),
+              "Sound-only AVC repair requires frame-wrapped AVC in MXF OP1a.");
+    require(std::ranges::any_of(scan.partitions.front().containers,[&](const UL& ul) { return unversioned(ul)==container; }),
+            "The MXF partition does not declare the AVC picture mapping.");
+    supported(std::ranges::all_of(scan.partitions,[](const Partition& p) { return p.pack.key[14]==4; }) &&
+              std::ranges::all_of(regions.sections,[sid](const Section& section) { return section.sid==sid; }),
+              "Sound-only AVC repair requires complete partitions and one essence stream.");
+    require(std::ranges::all_of(out.pictures,[](Span frame) { return frame.size!=0; }),"An MXF picture element is empty.");
+    out.opaque_picture=true;
+    read_picture_timeline(descriptor.fields,edit_rate,out);
+}
+
 void read_picture(const File& file,const Callbacks& callbacks,hotsplice_phase phase,const Graph& graph,
                   const Set& descriptor,Rate edit_rate,Document& out) {
-    supported(descriptor.kind==0x28 || descriptor.kind==0x29,"Unsupported MXF picture descriptor.");
+    supported(descriptor.kind==0x28 || descriptor.kind==0x29 || descriptor.kind==0x51,"Unsupported MXF picture descriptor.");
     const auto& d=descriptor.fields;
     auto& facts=out.facts;
     auto& video=out.video;
     facts.coding_ul=label(field(d,0x3201,16));
+    facts.picture_transfer_characteristic=picture_transfer_characteristic(graph,d);
     const auto coding=picture_coding(facts.coding_ul);
+    const bool uhd_avc=uhd_avc_intra(unversioned(facts.coding_ul));
     const auto container=label(field(d,0x3004,16));
     constexpr UL mapping{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0d,0x01,0x03,0x01,0x02};
-    supported(out.avid_labels ? coding.codec!=PictureCodec::ProRes :
-              prefix(unversioned(container),mapping,13) &&
-              container[13]==(coding.codec==PictureCodec::ProRes ? 0x1c : 0x11) &&
-              container[14]==(out.clip_wrapped ? 2 : 1),"Unsupported MXF picture mapping or wrapping.");
-    if (d.contains(0x3002))
-        require(integer(d,0x3002,8)==out.pictures.size(),"MXF descriptor container duration disagrees.");
-    require(same_rate(rate(field(d,0x3001,8)),edit_rate),"MXF descriptor sample rate disagrees with the picture track.");
+    const bool mpeg=coding.codec==PictureCodec::Mpeg2,avc=coding.codec==PictureCodec::AvcIntra,
+        jpeg=coding.codec==PictureCodec::Jpeg2000,coded=mpeg || avc || jpeg,prores=coding.codec==PictureCodec::ProRes;
+    supported(out.d10 ? d10_mapping(container,out.d10) : out.avid_labels ? !prores && !coded : prefix(unversioned(container),mapping,13) && (jpeg ?
+              container[13]==0x0c && (container[14]==1 || container[14]==6) && !container[15] && !out.clip_wrapped : coded ?
+              container[13]==(avc ? 0x10 : 4) && container[14]>=0x60 && container[14]<0x70 &&
+              (!uhd_avc || container[14]==0x60) && container[15]==1 && !out.clip_wrapped :
+              container[13]==(prores ? 0x1c : 0x11) && container[14]==(out.clip_wrapped ? 2 : 1)),"Unsupported MXF picture mapping or wrapping.");
+    supported(mpeg || std::ranges::all_of(out.seeks,[](const auto& seek) { return !seek[0] && !seek[1]; }),reordered);
+    read_picture_timeline(d,edit_rate,out);
     const auto layout=integer(d,0x320c,1);
     supported(layout==0 || layout==1 || layout==3 || layout==4,"Unsupported MXF picture frame layout.");
-    const auto head=file.read(out.pictures.front().offset,size_t(std::min<uint64_t>(out.pictures.front().size,0x40)));
+    if (out.d10) {
+        const auto pal=out.d10%2!=0;
+        const auto mbps=50-(out.d10-1)/2*10;
+        const auto frame_bytes=uint64_t(mbps)*125000*(pal ? 1 : 1001)/(pal ? 25 : 30000);
+        require(layout==1 && integer(d,0x3202,4)==(pal ? 304u : 256u) && integer(d,0x3203,4)==720 &&
+                optional_integer(d,0x3212,1,1)==1 && same_rate(edit_rate,pal ? Rate{25,1} : Rate{30000,1001}),
+                "D-10 picture descriptor has the wrong raster, field order or rate.");
+        require(std::ranges::all_of(video.frames,[&](Span frame) { return frame.size==frame_bytes; }),
+                "D-10 picture does not have the fixed size required by its bitrate and rate.");
+    }
+    if (mpeg) mpeg2::read_pictures(file,video,out.seeks,read_group_limits(graph,descriptor),callbacks,phase,out.d10);
+    if (avc) {
+        const auto type=unversioned(facts.coding_ul)[14];
+        auto stream=h26x::read_avc_intra(file,video,uhd_avc ? "UHD AVC-Intra" :
+                                        type==0x21 ? "AVC-Intra 50" : type==0x31 ? "AVC-Intra 100" : "AVC-Intra 200",callbacks,phase);
+        video.coded=stream;
+        if (uhd_avc) stream->syntax.name=check_uhd_avc(graph,descriptor,video,edit_rate);
+        else require(video.width<=2048 && video.height<=1080 && video.picture.depth==10 &&
+                     video.picture.chroma==(type==0x21 ? PictureChroma::Yuv420 : PictureChroma::Yuv422),
+                     "The AVC-Intra class in the MXF disagrees with its pictures.");
+        supported(video.picture.scan!=PictureScan::BottomFieldFirst && optional_integer(d,0x3212,1,1)==1,"The AVC-Intra pictures have the bottom field first.");
+    }
+    supported(!jpeg || !layout,"Interlaced JPEG 2000 can't be repaired.");
+    if (jpeg) jpeg2000::read_pictures(file,video,callbacks,phase);
+    if (avc || jpeg)
+        for (size_t i=0;i<out.seeks.size() && i<video.frames.size();++i) {
+            const auto flags=out.seeks[i][2];
+            require((!uhd_avc || flags==0xc4) && !(flags&0x30) && !((flags^out.seeks.front()[2])&0x80) && (!(flags&0x40) || jpeg || video.coded->pictures[i].settings),
+                    "The MXF index describes a picture wrongly.");
+        }
+    const auto head=file.read(video.frames.front().offset,size_t(std::min<uint64_t>(video.frames.front().size,0x40)));
     require(head.size()==0x40,"Truncated MXF picture.");
-    const bool prores=coding.codec==PictureCodec::ProRes;
-    const bool mbaff=!prores && (head[6]&0x20);
-    const bool paired=!prores && head[5]!=1;
-    const bool fields=prores ? (head[20]>>2&3)!=0 : paired || mbaff;
+    const bool dnx=!prores && !coded;
+    const bool mbaff=dnx && (head[6]&0x20);
+    const bool paired=dnx && head[5]!=1;
+    const bool fields=coded ? video.picture.scan!=PictureScan::Progressive : prores ? (head[20]>>2&3)!=0 : paired || mbaff;
     out.scan_label_differs=fields!=(layout==1 || layout==3);
-    const auto width=prores ? number(head,16,2) : vc3::stored_width(uint32_t(number(head,0x28,4)),uint16_t(number(head,0x1a,2)));
-    const auto height=prores ? number(head,18,2) :
+    const auto width=coded ? video.width : prores ? number(head,16,2) : vc3::stored_width(uint32_t(number(head,0x28,4)),uint16_t(number(head,0x1a,2)));
+    const auto height=coded ? video.height : prores ? number(head,18,2) :
         vc3::unit_rows(uint32_t(number(head,0x28,4)),uint16_t(number(head,0x18,2)))*(paired ? 2u : 1u);
-    const bool thin=coding.codec==PictureCodec::DnxHD && vc3::thin_raster(uint16_t(width),uint16_t(height));
-    supported(prores || thin || vc3::supported_raster(coding.codec,uint16_t(width),uint16_t(height)),
+    const bool thin=coded ? (width==1440 && height==1080) || (avc && width==960 && height==720) :
+        coding.codec==PictureCodec::DnxHD && vc3::thin_raster(uint16_t(width),uint16_t(height));
+    supported(!dnx || thin || vc3::supported_raster(coding.codec,uint16_t(width),uint16_t(height)),
               "Unsupported MXF DNx raster, "+std::to_string(width)+" x "+std::to_string(height)+".");
     // Some ProRes writers label interlaced pictures as full frames. Both labels are kept and must match the fix.
     require(!out.scan_label_differs || (prores && fields && layout==0),"MXF frame layout disagrees with the picture scan.");
@@ -826,27 +1209,29 @@ void read_picture(const File& file,const Callbacks& callbacks,hotsplice_phase ph
     const auto stored_width=integer(d,0x3203,4),stored_height=integer(d,0x3202,4)*scale;
     // bmx labels the sampled width of a thin raster with its display width. The label is kept and must match the fix.
     const auto sampled_width=optional_integer(d,0x3205,4,uint32_t(stored_width));
-    require((sampled_width==width || (thin && sampled_width==width/3*4)) &&
-            stored_width>=width && stored_width<width+16 && stored_height>=height && stored_height<height+32,
+    const auto wide=thin ? width/3*4 : width;
+    // bmx rounds the stored and sampled size of JPEG 2000 up to whole tiles.
+    const auto tile=jpeg ? jpeg2000::tile_size(video) : jpeg2000::Tile{};
+    const bool tiled=jpeg && stored_width==(width+tile.width-1)/tile.width*uint64_t(tile.width) &&
+                     stored_height==(height+tile.height-1)/tile.height*uint64_t(tile.height);
+    require((sampled_width==width || sampled_width==wide || (tiled && sampled_width==stored_width)) &&
+            stored_width>=width && (stored_width<width+16 || (avc && stored_width==wide) || tiled) && stored_height>=height && (stored_height<height+32 || tiled),
             "MXF stored picture size disagrees with the coded picture.");
     const auto sampled=optional_integer(d,0x3204,4,uint32_t(height/scale))*scale;
     require(sampled>=height && sampled<=stored_height,"MXF sampled picture size disagrees with the coded picture.");
-    require(optional_integer(d,0x3209,4,uint32_t(width))<=(thin ? width/3*4 : stored_width) &&
+    require(optional_integer(d,0x3209,4,uint32_t(width))<=(thin ? wide : stored_width) &&
             optional_integer(d,0x3208,4,uint32_t(height/scale))*scale<=stored_height,"MXF display window exceeds the picture.");
-    video.kind=Video;
-    video.scale=edit_rate[0];
-    video.delta=edit_rate[1];
-    video.samples=uint32_t(out.pictures.size());
-    video.duration=video.display_duration=out.pictures.size()*uint64_t(video.delta);
     video.width=uint16_t(width);
     video.height=uint16_t(height);
     video.display_width=uint32_t(width)<<16;
     video.display_height=uint32_t(height)<<16;
-    video.frames=std::move(out.pictures);
-    out.pictures.clear();
-    video.codec=prores ? std::string(coding.fourcc) : coding.codec==PictureCodec::DnxHR ? "AVdh" : "AVdn";
+    video.codec=mpeg ? "mpeg2" : avc ? "avci" : jpeg ? "jp2k" : prores ? std::string(coding.fourcc) : coding.codec==PictureCodec::DnxHR ? "AVdh" : "AVdn";
     video.picture.codec=coding.codec;
-    if (prores) {
+    if (coded) {
+        video.field_type=static_cast<uint8_t>(video.picture.scan);
+        if (descriptor.kind==0x29) video.picture.chroma=PictureChroma::Rgb444;
+        else require(integer(d,0x3301,4)==video.picture.depth,"MXF component depth disagrees with the picture.");
+    } else if (prores) {
         video.field_type=head[20]>>2&3;
         video.picture.chroma=coding.is_444 ? PictureChroma::Yuv444 : PictureChroma::Yuv422;
         prores::read_frames(file,video);
@@ -876,25 +1261,28 @@ void read_picture(const File& file,const Callbacks& callbacks,hotsplice_phase ph
             if (relabeled) video.dnx_container_depth=12;
         }
     }
-    if (descriptor.kind==0x28)
-        require(integer(d,0x3302,4)==(video.picture.is_444() ? 1 : 2) && optional_integer(d,0x3308,4,1)==1,
+    if (descriptor.kind!=0x29)
+        require(integer(d,0x3302,4)==(video.picture.is_444() ? 1 : 2) &&
+                optional_integer(d,0x3308,4,1)==(video.picture.chroma==PictureChroma::Yuv420 ? 2 : 1),
                 "MXF chroma subsampling disagrees with the picture.");
     append_contract(graph,descriptor,video.description);
     constexpr std::string_view prores_names[]{"ProRes 422 Proxy","ProRes 422 LT","ProRes 422","ProRes 422 HQ","ProRes 4444","ProRes 4444 XQ"};
-    facts.profile=prores ? prores_names[facts.coding_ul[14]-1] : vc3::profile(video.picture);
+    facts.profile=coded ? video.coded->syntax.name : prores ? prores_names[facts.coding_ul[14]-1] : vc3::profile(video.picture);
     facts.width=video.width;
     facts.height=video.height;
-    facts.depth=descriptor.kind==0x28 ? uint32_t(integer(d,0x3301,4)) : video.picture.depth;
+    facts.depth=descriptor.kind!=0x29 ? uint32_t(integer(d,0x3301,4)) : video.picture.depth;
     facts.cid=video.picture.cid;
 }
 
-std::string pcm_format(const Set* descriptor,PcmFormat& pcm,bool atom=false) {
+std::string pcm_format(const Set* descriptor,PcmFormat& pcm,bool atom=false,bool opaque_picture=false) {
     if (!descriptor || (descriptor->kind!=0x48 && descriptor->kind!=0x47)) return "The sound has no PCM descriptor.";
     const auto& d=descriptor->fields;
     constexpr UL uncompressed{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x02,0x02,0x01};
     if (d.contains(0x3d06)) {
         const auto coding=unversioned(label(field(d,0x3d06,16)));
-        if (!all_zero(coding) && (!prefix(coding,uncompressed,12) || (coding[12] && coding[12]!=0x7f)))
+        constexpr UL pcm_coding{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x04,0x02,0x02,0x01,0x01};
+        const bool explicit_pcm=opaque_picture && coding==pcm_coding; // Sony declares this label on its AES3 PCM tracks.
+        if (!explicit_pcm && !all_zero(coding) && (!prefix(coding,uncompressed,12) || (coding[12] && coding[12]!=0x7f)))
             return "The sound is not uncompressed little-endian PCM.";
     }
     constexpr UL mapping{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0d,0x01,0x03,0x01,0x02,0x06};
@@ -912,7 +1300,89 @@ std::string pcm_format(const Set* descriptor,PcmFormat& pcm,bool atom=false) {
     return {};
 }
 
-void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::vector<TimelineTrack>& material,
+// ST 331 §7 and ST 382 Annex A. The eight physical slots are always stored, even when only four are valid.
+void read_d10_sound(const File& file,const Callbacks& callbacks,const Scan& scan,const Document& out,
+                    const Set* descriptor,size_t position,Rate edit_rate,Track& track,PcmFormat& pcm) {
+    require(descriptor && descriptor->kind==0x42,"D-10 sound has no Generic Sound descriptor.");
+    const auto& d=descriptor->fields;
+    require(d10_mapping(label(field(d,0x3004,16)),out.d10) && same_rate(rate(field(d,0x3001,8)),edit_rate) &&
+            same_rate(rate(field(d,0x3d03,8)),{48000,1}),"D-10 sound has the wrong mapping or sample rate.");
+    pcm.rate=48000;
+    pcm.channels=unsigned(integer(d,0x3d07,4));
+    pcm.bits=unsigned(integer(d,0x3d01,4));
+    supported((pcm.channels==4 || pcm.channels==8) && (pcm.bits==16 || pcm.bits==24),
+              "D-10 sound needs four or eight PCM channels and 16 or 24 bits.");
+    const uint8_t valid=uint8_t((1u<<pcm.channels)-1);
+    if (d.contains(0x3d06)) {
+        auto coding=unversioned(label(field(d,0x3d06,16)));
+        constexpr UL linear{0x06,0x0e,0x2b,0x34,4,1,1,0,4,2,2,1,0,0,0,0};
+        if (!all_zero(coding) && coding!=linear) {
+            if (coding[12]==0x7f) coding[12]=0;
+            if (coding!=linear) track.d10_uneditable=valid;
+        }
+    }
+    track.d10_aes3=true;
+    const bool pal=out.d10%2!=0;
+    const unsigned counts[]{1920,1602,1601,1602,1601,1602};
+    unsigned next_phase=0;
+    bool zero_based=false;
+    uint64_t samples=0;
+    std::array<std::optional<uint64_t>,8> last_block{};
+    for (const auto& package:out.packages) {
+        callbacks.check();
+        auto k=package.first;
+        for (size_t seen=0;;++k)
+            if (!fill(scan.klvs[k].key) && seen++==position) break;
+        const auto bytes=scan.klvs[k].value;
+        require(bytes.size>=4 && bytes.size<=4+1920*32,"Invalid D-10 AES3 element size.");
+        const auto data=file.read(bytes.offset,size_t(bytes.size));
+        const auto phase=unsigned(data[0]&7);
+        const bool status=data[0]&0x80;
+        const auto count=unsigned(data[1])+(unsigned(data[2])<<8);
+        if (!samples) {
+            next_phase=phase;
+            // BBC bmx 1.6 numbers the same five-frame sequence from zero.
+            zero_based=!pal && phase<5 && count==counts[phase+1];
+            track.d10_status=status;
+        }
+        const auto sequence=phase+unsigned(zero_based);
+        require(!(data[0]&0x78) && status==track.d10_status && data[3]==valid &&
+                (pal ? phase==0 : sequence>=1 && sequence<=5 && phase==next_phase) &&
+                count==counts[sequence] && bytes.size==4+count*32,
+                "D-10 AES3 header, channel mask, or sample cadence disagrees with its essence.");
+        next_phase=sequence%5+1-unsigned(zero_based);
+        require(samples+count<=UINT32_MAX,"The D-10 sound is too long.");
+        for (unsigned i=0;i<count;++i) {
+            for (unsigned channel=0;channel<8;++channel) {
+                const auto* word=data.data()+4+i*32+channel*4;
+                require((word[0]&7)==channel,"D-10 AES3 channel number disagrees with its slot.");
+                if (channel>=pcm.channels) continue;
+                const uint32_t value=uint32_t(word[0]) | uint32_t(word[1])<<8 | uint32_t(word[2])<<16 | uint32_t(word[3])<<24;
+                bool bad=pcm.bits==16 && (value&0xff0);
+                if (status) {
+                    // AES3 even parity covers the samples and V/U/C/P, excluding channel number and F.
+                    bad|=(std::popcount(value>>4)%2)!=0 || (value&0x10000000);
+                    auto& block=last_block[channel];
+                    if (value&8) {
+                        bad|=block ? samples+i-*block!=192 : samples+i>=192;
+                        block=samples+i;
+                    }
+                    bad|=block && samples+i-*block>=192;
+                    // The second C bit of each AES3 block marks non-audio.
+                    bad|=block && samples+i==*block+1 && (value&0x40000000);
+                }
+                if (bad) track.d10_uneditable|=uint8_t(1u<<channel);
+            }
+        }
+        track.chunks.push_back({{bytes.offset+4,bytes.size-4},uint32_t(samples),count});
+        samples+=count;
+    }
+    if (track.d10_status)
+        for (unsigned channel=0;channel<pcm.channels;++channel)
+            if (!last_block[channel]) track.d10_uneditable|=uint8_t(1u<<channel);
+}
+
+void read_sounds(const File& file,const Callbacks& callbacks,const Scan& scan,const Graph& graph,const Set& root,const std::vector<TimelineTrack>& material,
                  const std::vector<TimelineTrack>& source,View source_umid,Rate edit_rate,Document& out) {
     const auto units=out.video.samples;
     std::set<uint32_t> presented;
@@ -929,11 +1399,18 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
         const auto position=size_t(element-out.elements.begin());
         const auto* descriptor=linked_descriptor(graph,root,file_track.id,false);
         PcmFormat pcm;
-        auto problem=pcm_format(descriptor,pcm);
+        std::string problem;
+        if (out.d10) read_d10_sound(file,callbacks,scan,out,descriptor,position,edit_rate,track,pcm);
+        else problem=pcm_format(descriptor,pcm,false,out.opaque_picture);
         if (problem.empty() && (!same_rate(file_track.edit_rate,edit_rate) || file_track.origin || file_track.duration!=units))
             problem="The sound timeline differs from the picture timeline.";
         uint64_t samples=0;
-        for (size_t i=0;i<out.packages.size();++i) {
+        if (out.d10) {
+            const auto& last=track.chunks.back();
+            samples=uint64_t(last.first)+last.count;
+            require(problem.empty(),"The D-10 sound timeline differs from the picture timeline.");
+        }
+        for (size_t i=0;!out.d10 && i<out.packages.size();++i) {
             auto k=out.packages[i].first;
             for (size_t seen=0;;++k)
                 if (!fill(scan.klvs[k].key) && seen++==position) break;
@@ -950,9 +1427,10 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
             samples+=count;
         }
         if (samples>UINT32_MAX) problem="The sound is too long.";
-        if (problem.empty()) {
+        if (!out.d10 && problem.empty()) {
             const auto end=audio_sample_boundary(units,edit_rate[1],edit_rate[0],pcm.rate);
-            if (samples>end+2) problem="The sound samples do not follow the picture clock.";
+            if (samples>end+2 || (out.opaque_picture && end>samples+2))
+                problem="The sound samples do not follow the picture clock.";
         }
         if (problem.empty()) {
             if (pcm.channels==1) pcm.labels={"C"};
@@ -982,6 +1460,7 @@ void read_sounds(const Scan& scan,const Graph& graph,const Set& root,const std::
                   "An MXF programme track refers to media outside this file.");
         supported(same_rate(programme.edit_rate,edit_rate) && !programme.origin && !integer(clip,0x1201,8),
                   "Unsupported MXF sound start or edit rate.");
+        require(!out.opaque_picture || programme.duration==units,"MXF programme sound duration disagrees with its essence.");
         const auto id=integer(clip,0x1102,4);
         const auto file_track=std::ranges::find_if(source,[&](const TimelineTrack& t) { return t.id==id; });
         require(file_track!=source.end() && file_track->data==Data::Sound,"MXF sound reference does not resolve.");
@@ -1109,7 +1588,6 @@ uint8_t package_rate(Rate rate) {
 }
 
 constexpr UL system_pack{0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x01,0};
-constexpr UL package_set{0x06,0x0e,0x2b,0x34,0x02,0x43,0x01,0,0x0d,0x01,0x03,0x01,0x04,0x01,0x02}; // then an item count
 constexpr size_t system_pack_bytes=57,umid_item_bytes=35;
 
 // Points 2 to 6. The two require calls are damage to the package itself and refuse the file.
@@ -1122,7 +1600,7 @@ const char* check_system_items(const File& file,const Callbacks& callbacks,const
     const bool one_frame=base<=30 || base==48 || base==50 || base==60;
     // Only these two are understood. The bytes of any other item mean nothing here.
     const bool has_pack=unversioned(out.elements[0])==system_pack;
-    const bool has_set=prefix(unversioned(out.elements[1]),package_set,15);
+    const bool has_set=out.elements.size()>1 && prefix(unversioned(out.elements[1]),package_set,15);
     // Each package is one frame here: a clip-wrapped picture with any other item was refused earlier.
     bool readable=has_pack && count==1+has_set;
     bool rate_known=true;
@@ -1221,7 +1699,7 @@ bool follows_picture(uint64_t units,Rate rate,uint64_t frames,Rate edit_rate) {
 }
 
 struct ProgrammePackages {
-    const Fields *material{},*source{};
+    const Fields *material{},*source{},*preface{};
     View source_umid;
     uint32_t index_sid{};
     std::map<Bytes,const Fields*> all;
@@ -1270,10 +1748,119 @@ ProgrammePackages read_programme(const Graph& graph,const Scan& scan,uint32_t si
         } else if (equal(umid,source_umid)) source=&package.fields;
     }
     require(material && source,"The MXF lacks its programme or file package.");
-    return {material,source,source_umid,index_sid,std::move(umids)};
+    return {material,source,preface,source_umid,index_sid,std::move(umids)};
 }
 
-void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,Scan& scan,Document& out) {
+constexpr UL dpp_framework_key{0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0,0x0d,0x0c,0x01,0x01,0x01,0x01};
+constexpr UL pse_property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x0d,0x0c,0x01,0x01,0x01,0x01,0x0d};
+
+// AS-11 labels and frameworks are advisory. Read only metadata linked to
+// the material package, using primer ULs for dynamically assigned tags.
+Broadcast read_broadcast(const Graph& graph,const Fields& material,const Fields& preface,Rate picture_rate) {
+    constexpr UL spec_property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x0d,0x01,0x08,0x01,0x01,0x01};
+    constexpr UL spec_label{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0d,0x01,0x08,0x01};
+    constexpr UL core{0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0,0x0d,0x01,0x07,0x01,0x0b,0x01,0x01};
+    constexpr UL segmentation{0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0,0x0d,0x01,0x07,0x01,0x0b,0x02,0x01};
+    constexpr UL shim_name{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x0d,0x01,0x07,0x01,0x0b,0x01,0x01,0x04};
+    constexpr UL part_property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x0d,0x01,0x07,0x01,0x0b,0x02,0x01,0x01};
+    constexpr UL total_property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x0d,0x01,0x07,0x01,0x0b,0x02,0x01,0x02};
+    constexpr UL loudness_property{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x0d,0x0c,0x01,0x01,0x01,0x01,0x13};
+    std::map<UL,uint16_t> tags;
+    for (const auto& [tag,ul]:graph.primer) tags.emplace(unversioned(ul),tag);
+    const auto get=[](const Fields& fields,uint16_t tag) -> View {
+        const auto found=fields.find(tag);
+        return found==fields.end() ? View{} : found->second;
+    };
+    const auto property=[&](const Fields& fields,const UL& ul) -> View {
+        const auto found=tags.find(ul);
+        return found==tags.end() ? View{} : get(fields,found->second);
+    };
+    const auto resolve=[&](View uid) -> const Set* {
+        if (uid.size()!=16) return nullptr;
+        const auto found=graph.sets.find(label(uid));
+        return found==graph.sets.end() ? nullptr : &found->second;
+    };
+    const auto refs=[](View bytes) -> View {
+        return bytes.size()>=8 && number(bytes,4,4)==16 && number(bytes,0,4)<=max_sets &&
+               bytes.size()==8+16*number(bytes,0,4) ? bytes.subspan(8) : View{};
+    };
+    constexpr UL descriptive{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x01,0x03,0x02,0x01,0x10};
+    Broadcast result;
+    const auto specs=refs(property(preface,spec_property));
+    for (size_t at=0;at<specs.size();at+=16) {
+        const auto id=label(specs,at);
+        result.specification_ids.push_back(id);
+        auto family=unversioned(id);
+        if (!prefix(family,spec_label,12)) continue;
+        std::string_view name;
+        if (family[12]==5 && family[13]==2) name="AS-11 X1";
+        if (family[12]==5 && family[13]==3) name="AS-11 X2";
+        if (family[12]==5 && family[13]==14) name="AS-11 X6";
+        if (family[12]==5 && family[13]==8) name="AS-11 X7";
+        if (family[12]==3 && family[13]==10) name="AS-11 X8";
+        if (name.empty() || family[14] || family[15]) continue;
+        if (!result.label.empty() && result.label!=name) result.label="AS-11 (multiple specification labels)";
+        else result.label=name;
+    }
+    const auto tracks=refs(get(material,0x4403));
+    size_t examined=0;
+    for (size_t at=0;at<tracks.size() && examined<max_sets;at+=16) {
+        const auto* track=resolve(tracks.subspan(at,16));
+        if (!track || (track->kind!=0x3a && track->kind!=0x3b && track->kind!=0x39)) continue;
+        const auto* sequence=resolve(get(track->fields,0x4803));
+        if (!sequence) continue;
+        const auto definition=get(sequence->fields,0x0201);
+        if (definition.size()!=16 || unversioned(label(definition))!=descriptive) continue;
+        const auto components=sequence->kind==0x0f ? refs(get(sequence->fields,0x1001)) : get(track->fields,0x4803);
+        uint64_t position=0;
+        bool positioned=track->kind==0x3b;
+        if (positioned) {
+            const auto origin=get(track->fields,0x4b02),edit_rate=get(track->fields,0x4b01);
+            positioned=origin.size()==8 && !number(origin,0,8) && edit_rate.size()==8 &&
+                       number(edit_rate,0,4)*picture_rate[1]==number(edit_rate,4,4)*picture_rate[0] &&
+                       number(edit_rate,4,4)!=0;
+        }
+        for (size_t component=0;component<components.size() && examined<max_sets;component+=16,++examined) {
+            const auto* segment=resolve(components.subspan(component,16));
+            if (!segment) { positioned=false; continue; }
+            const auto duration=get(segment->fields,0x0202);
+            const auto length=duration.size()==8 ? number(duration,0,8) : UINT64_MAX;
+            positioned=positioned && length<=INT64_MAX-position;
+            const auto* framework=segment->kind==0x41 ? resolve(get(segment->fields,0x6101)) : nullptr;
+            if (framework && framework->key==core) {
+                result.core=true;
+                const auto shim=property(framework->fields,shim_name);
+                if (shim.size()<=512) result.shim=utf16_text(shim);
+            }
+            if (framework && framework->key==dpp_framework_key) {
+                result.dpp=true;
+                const auto pse=property(framework->fields,pse_property), loudness=property(framework->fields,loudness_property);
+                if (pse.size()==1) result.pse=pse.front();
+                if (loudness.size()==1) result.loudness=loudness.front();
+            }
+            if (framework && framework->key==segmentation && positioned && length) {
+                const auto part=property(framework->fields,part_property),total=property(framework->fields,total_property);
+                if (part.size()==2 && total.size()==2) {
+                    const auto part_number=uint16_t(number(part,0,2)), part_count=uint16_t(number(total,0,2));
+                    if (part_number && part_number<=part_count)
+                        result.parts.push_back({position,position+length,part_number,part_count});
+                }
+            }
+            if (positioned) position+=length;
+        }
+    }
+    if (result.label.empty() && result.core && result.dpp &&
+        (result.shim=="UK DPP HD" || result.shim.starts_with("UK DPP HD Rev.")))
+        result.label="AS-11 UK DPP HD";
+    if (result.label.empty() && result.core && result.dpp &&
+        (result.shim=="UK DPP SD" || result.shim.starts_with("UK DPP SD Rev.")))
+        result.label="AS-11 UK DPP SD";
+    if (result.label.empty() && (result.core || result.dpp || !result.parts.empty()))
+        result.label="AS-11";
+    return result;
+}
+
+void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,Scan& scan,Document& out,bool audio_master) {
     validate_partitions(file,scan);
     const auto regions=partition_regions(scan);
     const auto graph=read_metadata(file,scan,regions);
@@ -1320,7 +1907,21 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
     constexpr UL avid_container{0x06,0x0e,0x2b,0x34,0x04,0x01,0x01,0,0x0e,0x04,0x03,0x01,0x02,0x06};
     const auto& declared=scan.partitions.front().containers;
     out.avid_labels=facts.pattern=="OP-Atom" && declared.size()==1 && prefix(unversioned(declared.front()),avid_container,14);
-    out.clip_wrapped=out.avid_labels || label(field(descriptor->fields,0x3004,16))[14]==2;
+    out.d10=d10_coding(label(field(descriptor->fields,0x3201,16)));
+    const bool d10_picture=d10_element(out.elements[picture_position],d10_picture_number);
+    require((out.d10!=0)==d10_picture,"D-10 picture coding and element key disagree.");
+    require(out.d10 || std::ranges::none_of(out.elements,[](const UL& key) { return d10_element(key,d10_sound_number); }),
+            "D-10 sound requires a D-10 picture.");
+    if (out.d10) {
+        const auto container=label(field(descriptor->fields,0x3004,16));
+        require(facts.pattern=="OP1a" && segments.front().step && declared.size()==1 &&
+                d10_mapping(declared.front(),out.d10) && d10_mapping(container,out.d10),
+                "D-10 requires its frame-wrapped OP1a mapping and a constant edit-unit index.");
+        require(std::ranges::all_of(out.elements,[](const UL& key) {
+            return d10_element(key,d10_picture_number) || d10_element(key,d10_sound_number) || system_item(key);
+        }),"D-10 stream contains an unsupported element.");
+    }
+    out.clip_wrapped=!out.d10 && (out.avid_labels || label(field(descriptor->fields,0x3004,16))[14]==2);
     supported(out.clip_wrapped || out.packages.size()>1 || !segments.front().step || segments.front().step==out.stream_bytes,
               "The MXF labels its clip-wrapped picture as frame-wrapped.");
     if (out.clip_wrapped) split_clip(file,scan,segments,picture->duration,out);
@@ -1336,10 +1937,22 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
     }
     const auto frames=uint64_t(out.pictures.size());
     supported(frames<=UINT32_MAX,"The MXF has too many pictures.");
+    supported(out.clip_wrapped || picture->duration>=frames || file_picture->duration!=picture->duration,"This MXF stores pictures before or after the part it shows. Export that part as one complete clip.");
     require(picture->duration==frames && file_picture->duration==frames,"MXF picture duration disagrees with its essence.");
     const bool atom=facts.pattern=="OP-Atom";
     supported(atom==out.clip_wrapped,"OP1a needs frame-wrapped pictures and OP-Atom needs clip-wrapped pictures.");
-    read_picture(file,callbacks,phase,graph,*descriptor,edit_rate,out);
+    facts.broadcast=read_broadcast(graph,*material,*packages.preface,edit_rate);
+    const auto coding=label(field(descriptor->fields,0x3201,16));
+    const bool opaque_avc=audio_master && avc_opaque_audio_candidate(unversioned(coding));
+    // The generic UHD label can also cover unqualified operating points. PCM-only repair never needs to decode it.
+    if (opaque_avc) {
+        supported(file_picture->component->kind==0x11,"The MXF file picture track must come from one clip.");
+        read_opaque_picture(scan,regions,*descriptor,out.elements[picture_position],sid,edit_rate,out);
+    } else {
+        if (uhd_avc_intra(unversioned(coding)))
+            supported(!atom && out.elements[picture_position][14]==5,"UHD AVC requires a frame-wrapped AVC picture element in MXF OP1a.");
+        read_picture(file,callbacks,phase,graph,*descriptor,edit_rate,out);
+    }
     if (atom)
         for (const auto& track:programme) {
             if (!track.component || track.component->kind!=0x11) continue;
@@ -1352,7 +1965,7 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
                     "An OP-Atom sound track differs in length from the picture.");
             out.linked.push_back({Bytes(package.begin(),package.end()),uint32_t(integer(reference,0x1102,4)),track.edit_rate,track.duration});
         }
-    if (!out.clip_wrapped) read_sounds(scan,graph,root,programme,stored,source_umid,edit_rate,out);
+    if (!out.clip_wrapped) read_sounds(file,callbacks,scan,graph,root,programme,stored,source_umid,edit_rate,out);
     auto problem=read_clock(programme,edit_rate,frames,0,out);
     // Atom files often keep their clock on the tape package that the file package starts within.
     if (!problem && !out.clock.nominal_fps && file_picture->component->kind==0x11) {
@@ -1393,7 +2006,7 @@ void validate(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
     facts.retained=out.retained.size();
 }
 
-Document load(const File& file,const Callbacks& callbacks,hotsplice_phase phase,bool inventory_only) {
+Document load(const File& file,const Callbacks& callbacks,hotsplice_phase phase,bool inventory_only,bool audio_master=false) {
     const auto base=header_offset(file);
     require(base.has_value(),"Missing MXF header partition.");
     auto parsed=scan(file,*base,callbacks);
@@ -1401,7 +2014,7 @@ Document load(const File& file,const Callbacks& callbacks,hotsplice_phase phase,
     result.facts=std::move(parsed.inventory);
     parsed.inventory=result.facts;
     try {
-        validate(file,callbacks,phase,parsed,result);
+        validate(file,callbacks,phase,parsed,result,audio_master);
     } catch (const Unsupported& error) {
         if (!inventory_only) throw;
         result.facts.refusal=error.what();
@@ -1498,10 +2111,10 @@ std::string unsupported_codec(const File& file) {
 }
 }
 
-std::shared_ptr<Document> read_document(const File& file,const Callbacks& callbacks,hotsplice_phase phase) {
-    if (phase==HOTSPLICE_VERIFYING) return std::make_shared<Document>(load(file,callbacks,phase,false));
+std::shared_ptr<Document> read_document(const File& file,const Callbacks& callbacks,hotsplice_phase phase,bool audio_master) {
+    if (phase==HOTSPLICE_VERIFYING) return std::make_shared<Document>(load(file,callbacks,phase,false,audio_master));
     try {
-        return std::make_shared<Document>(load(file,callbacks,phase,false));
+        return std::make_shared<Document>(load(file,callbacks,phase,false,audio_master));
     } catch (const Failure&) {
         throw;
     } catch (const std::system_error&) {
@@ -1509,9 +2122,35 @@ std::shared_ptr<Document> read_document(const File& file,const Callbacks& callba
     } catch (const Unsupported& error) {
         throw Unsupported(std::string("This MXF is not supported. ")+error.what());
     } catch (const std::runtime_error& error) {
-        if (const auto reason=unsupported_codec(file); !reason.empty()) throw Unsupported("This MXF is not supported. "+reason);
+        if (!audio_master) {
+            if (const auto reason=unsupported_codec(file); !reason.empty()) throw Unsupported("This MXF is not supported. "+reason);
+        }
         throw std::runtime_error(std::string("This MXF is damaged, unfinished or inconsistent. Export it again. Detail: ")+error.what());
     }
+}
+
+std::string descriptor_difference(const Bytes& master,const Bytes& fix) {
+    constexpr UL afd{0x06,0x0e,0x2b,0x34,0x01,0x01,0x01,0,0x04,0x01,0x03,0x02,0x09};
+    const auto name=[&](const UL& ul) {
+        if (ul==afd) return std::string("active format descriptor (AFD)");
+        if (ul==unversioned(property_labels.at(0x320e))) return std::string("aspect ratio");
+        if (ul==sub_descriptors) return std::string("picture sub-descriptor data");
+        return "descriptor property "+hex(ul);
+    };
+    View a=master,b=fix;
+    while (!a.empty() && !b.empty()) {
+        const auto left=label(a),right=label(b);
+        if (left<right) return "The fix lacks the master's "+name(left)+".";
+        if (right<left) return "The fix adds "+name(right)+".";
+        const auto a_size=number(a,16,4),b_size=number(b,16,4);
+        if (a_size!=b_size || !equal(slice(a,20,size_t(a_size)),slice(b,20,size_t(b_size))))
+            return "The MXF "+name(left)+" differs.";
+        a=a.subspan(20+size_t(a_size));
+        b=b.subspan(20+size_t(b_size));
+    }
+    if (!a.empty()) return "The fix lacks the master's "+name(label(a))+".";
+    if (!b.empty()) return "The fix adds "+name(label(b))+".";
+    return "The MXF picture descriptors differ.";
 }
 
 std::string hex(const UL& label) {
@@ -1523,6 +2162,39 @@ std::string hex(const UL& label) {
         result+=digits[byte&15];
     }
     return result;
+}
+
+
+std::vector<uint64_t> pse_offsets(const Movie& movie) {
+    require(movie.mxf && movie.mxf->facts.broadcast.pse && *movie.mxf->facts.broadcast.pse<=2,
+            "Setting PSE to Not tested needs an existing UK DPP PSE result in the MXF master.");
+    const auto& klvs=movie.mxf->klvs;
+    const auto primer=std::ranges::find_if(klvs,[](const Klv& item) { return item.key==primer_key; });
+    require(primer!=klvs.end() && primer->value.size<=8+18*max_primer,"Missing or invalid MXF header primer.");
+    const auto tags=read_primer(movie.file.read(primer->value.offset,size_t(primer->value.size)));
+    std::optional<uint16_t> tag;
+    for (const auto& [local,ul]:tags) {
+        if (unversioned(ul)!=pse_property) continue;
+        require(!tag,"The master has an ambiguous UK DPP PSE primer mapping.");
+        tag=local;
+    }
+    require(tag.has_value(),"The master has no UK DPP PSE primer mapping.");
+    std::vector<uint64_t> offsets;
+    std::optional<UL> instance;
+    for (const auto& item:klvs) {
+        if (unversioned(item.key)!=dpp_framework_key) continue;
+        require(item.value.size<=max_metadata,"The UK DPP metadata set exceeds the supported size.");
+        const auto bytes=movie.file.read(item.value.offset,size_t(item.value.size));
+        const auto fields=local_fields(bytes);
+        const auto uid=label(field(fields,0x3c0a,16));
+        require(!instance || *instance==uid,"The master has multiple UK DPP frameworks. PSE reset is ambiguous.");
+        instance=uid;
+        const auto value=field(fields,*tag,1);
+        require(value.front()==*movie.mxf->facts.broadcast.pse,"The UK DPP PSE copies disagree.");
+        offsets.push_back(item.value.offset+size_t(value.data()-bytes.data()));
+    }
+    require(!offsets.empty(),"The master has no editable UK DPP PSE result.");
+    return offsets;
 }
 
 }

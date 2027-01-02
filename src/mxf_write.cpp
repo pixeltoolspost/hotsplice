@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Plans the complete new file before any output exists. Nothing here writes.
 #include "mxf.hpp"
+#include "codecs/h26x.hpp"
 
 #include <algorithm>
 #include <map>
@@ -21,21 +22,50 @@ void put(Bytes& bytes,size_t at,uint64_t value,size_t size) {
     for (size_t i=size;i--;value>>=8) bytes[at+i]=uint8_t(value);
 }
 
+// The movie that a picture of the new file comes from, and its place there.
+std::pair<const Movie*,size_t> picture_origin(const Movie& master,std::span<const PictureEdit> edits,uint64_t index) {
+    const auto edit=std::ranges::upper_bound(edits,index,{},[](const PictureEdit& e) { return e.stored.end; });
+    if (edit==edits.end() || !edit->stored.uses_donor(index)) return {&master,size_t(index)};
+    return {edit->donor,size_t(edit->stored.donor_first+index-edit->stored.first)};
+}
+
+// An MPEG-2 index entry says which kind of picture it is and where its group starts, so it comes from the
+// picture's own file. Both distances stay inside the group.
+bool has_own_entries(const Movie& master) { return master.tracks[Video].picture.codec==PictureCodec::Mpeg2 && !master.mxf->constant_index; }
+
+std::array<uint8_t,3> seek_entry(const Movie& movie,size_t place) {
+    supported(place<movie.mxf->seeks.size(),"The fix has no index entry for each picture. Export it with the master's settings.");
+    return movie.mxf->seeks[place];
+}
+
 struct Planner {
     const Movie& master;
-    const Movie& donor;
-    const Range range;
+    const std::span<const PictureEdit> edits;
+    std::span<const uint64_t> pse;
     const Document& doc=*master.mxf;
     std::vector<uint64_t> placed=std::vector<uint64_t>(doc.klvs.size()); // new start of every KLV
     std::map<size_t,uint64_t> gaps{}; // new fill length before the KLV with this index
     std::vector<uint64_t> streams{};  // new stream offset of every section
+    std::vector<std::vector<mpeg2::StoredClock>> clocks=read_clocks(); // for each edit, or nothing
     Layout layout{};
 
+    std::pair<const Movie*,size_t> origin(uint64_t index) const { return picture_origin(master,edits,index); }
+    std::vector<std::vector<mpeg2::StoredClock>> read_clocks() const {
+        std::vector<std::vector<mpeg2::StoredClock>> found(edits.size());
+        if (master.tracks[Video].picture.codec==PictureCodec::Mpeg2)
+            for (size_t e=0;e<edits.size();++e) found[e]=mpeg2::new_clocks(master.tracks[Video],edits[e]);
+        return found;
+    }
     uint64_t picture(uint64_t index) const { return source(index).source.size; }
     Copy source(uint64_t index) const {
-        const bool fix=range.uses_donor(index);
-        const auto& movie=fix ? donor : master;
-        return {&movie.file,movie.tracks[Video].frames.at(size_t(fix ? range.donor_first+index-range.first : index)),{},0};
+        const auto [movie,place]=origin(index);
+        return {&movie->file,movie->tracks[Video].frames.at(place),{},0};
+    }
+
+    bool own_entries() const { return has_own_entries(master); }
+    std::array<uint8_t,3> seek(uint64_t index) const {
+        const auto [movie,place]=origin(index);
+        return seek_entry(*movie,place);
     }
 
     void emit(Copy copy) {
@@ -48,16 +78,38 @@ struct Planner {
             copies.back().source.size+=copy.source.size;
         else copies.push_back(std::move(copy));
     }
-    void keep(uint64_t first,uint64_t end) { emit({&master.file,{first,end-first},{},0}); }
+    // A new picture is the fix's, except for the timecode inside it. That is the master's.
+    void emit_picture(uint64_t index) {
+        const auto copy=source(index);
+        for (size_t e=0;e<edits.size();++e) {
+            if (!edits[e].stored.uses_donor(index) || clocks[e].empty()) continue;
+            const auto& clock=clocks[e][size_t(index-edits[e].stored.first)];
+            const auto after=clock.at+clock.value.size();
+            require(clock.at && after<copy.source.size,"The new pictures have no place for the master's timecode.");
+            emit({copy.file,{copy.source.offset,clock.at},{},0});
+            emit({nullptr,{},Bytes(clock.value.begin(),clock.value.end()),0});
+            emit({copy.file,{copy.source.offset+after,copy.source.size-after},{},0});
+            return;
+        }
+        emit(copy);
+    }
+    void keep(uint64_t first,uint64_t end) {
+        for (auto position=std::ranges::lower_bound(pse,first); position!=pse.end() && *position<end; ++position) {
+            emit({&master.file,{first,*position-first},{},0});
+            emit({nullptr,{},Bytes{2},0}); // UK DPP PSE result: Not tested
+            first=*position+1;
+        }
+        emit({&master.file,{first,end-first},{},0});
+    }
 
     // Pictures keep their stored lengths, so every other byte stays where it was.
     void fixed() {
         uint64_t next=0;
-        for (auto i=range.first;i<range.end;++i) {
+        for (const auto& edit:edits) for (auto i=edit.stored.first;i<edit.stored.end;++i) {
             const auto old=master.tracks[Video].frames.at(size_t(i));
             require(old.offset>=next,"MXF pictures are out of order.");
             keep(next,old.offset);
-            emit(source(i));
+            emit_picture(i);
             next=old.offset+old.size;
         }
         keep(next,master.file.size());
@@ -198,6 +250,7 @@ struct Planner {
                 continue;
             }
             put(bytes,entry+3,package_stream(unit),8);
+            if (own_entries()) std::ranges::copy(seek(unit),bytes.begin()+long(entry));
             std::vector<uint64_t> before{0},after{0};
             for (size_t s=0;s<slices;++s) {
                 before.push_back(value_at(bytes,entry+11+4*s,4));
@@ -240,7 +293,7 @@ struct Planner {
                 const auto size=picture(pictures);
                 if (header.size()>17) put(header,17,size,header.size()-17);
                 emit({nullptr,{},std::move(header),0});
-                emit(source(pictures++));
+                emit_picture(pictures++);
             } else if (is_partition(klv.key)) emit({nullptr,{},partition(klv,partitions++),0});
             else if (is_random_index(klv.key)) emit({nullptr,{},random_index(klv),0});
             else if (is_index(klv.key)) emit({nullptr,{},index(klv),0});
@@ -257,21 +310,45 @@ struct Planner {
 };
 }
 
-Layout plan_layout(const Movie& master,const Movie& donor,Range range) {
-    Planner planner{master,donor,range};
-    const auto& doc=planner.doc;
-    bool resized=false;
-    for (auto i=range.first;i<range.end;++i)
-        resized|=planner.picture(i)!=master.tracks[Video].frames.at(size_t(i)).size;
-    if (!resized) {
-        planner.fixed();
-        require(planner.layout.size==master.file.size(),"The MXF layout plan is inconsistent.");
-        return std::move(planner.layout);
+void check_section_starts(const Movie& master,std::span<const PictureEdit> edits) {
+    const auto& doc=*master.mxf;
+    for (const auto& section:doc.sections) {
+        if (section.sid!=doc.body_sid) continue;
+        const auto unit=std::ranges::lower_bound(doc.packages,section.first,{},&Package::first);
+        if (unit==doc.packages.end() || unit->first!=section.first) continue;
+        const auto index=size_t(unit-doc.packages.begin());
+        const auto [movie,place]=picture_origin(master,edits,index);
+        const auto starts=[](const Movie& from,size_t at) { return from.tracks[Video].coded->pictures.at(at).starts_group; };
+        supported(!starts(master,index) || starts(*movie,place),"A section of this MXF starts at frame "+std::to_string(index)+
+                  ", and the fix has no picture group there. Match the master's GOP length and export the fix again.");
     }
+}
+
+bool check_layout(const Movie& master,std::span<const PictureEdit> edits) {
+    const auto& doc=*master.mxf;
+    const auto& old=master.tracks[Video].frames;
+    const bool own_entries=has_own_entries(master);
+    bool rewritten=false;
+    for (const auto& edit:edits) for (auto i=edit.stored.first;i<edit.stored.end && !rewritten;++i) {
+        const auto [movie,place]=picture_origin(master,edits,i);
+        rewritten=movie->tracks[Video].frames.at(place).size!=old.at(size_t(i)).size ||
+                  (own_entries && seek_entry(*movie,place)!=doc.seeks.at(size_t(i)));
+    }
+    if (!rewritten) return false;
     supported(!doc.clip_wrapped,"A clip-wrapped MXF needs replacement pictures with the same stored length.");
     supported(!doc.has_object_directory && !doc.avid_labels,"This MXF lists metadata offsets and needs replacement pictures with the same stored length.");
     supported(!doc.constant_index,"This MXF index needs replacement pictures with the same stored length.");
     supported(doc.aligned || !doc.has_fill,"This MXF fill layout needs replacement pictures with the same stored length.");
+    return true;
+}
+
+Layout plan_layout(const Movie& master,std::span<const PictureEdit> edits,std::span<const uint64_t> pse) {
+    Planner planner{master,edits,pse};
+    if (!check_layout(master,edits)) {
+        planner.fixed();
+        require(planner.layout.size==master.file.size(),"The MXF layout plan is inconsistent.");
+        return std::move(planner.layout);
+    }
     planner.variable();
     return std::move(planner.layout);
 }

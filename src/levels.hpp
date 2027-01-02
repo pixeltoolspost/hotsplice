@@ -12,12 +12,22 @@ struct PictureSample {
     double black{},white{}; // First component, ignoring the darkest and brightest 0.5%.
     double outside{};       // Share of the first component beyond legal video levels.
 };
-// A picture that can't be decoded gives an empty sample.
-std::vector<PictureSample> sample_pictures(const Movie& movie,std::span<const uint64_t> frames,const Callbacks& callbacks);
+class PictureSampler {
+public:
+    explicit PictureSampler(const Movie& movie);
+    ~PictureSampler();
+    // A picture that can't be decoded gives an empty sample.
+    PictureSample sample(uint64_t frame,const Callbacks& callbacks);
+private:
+    struct Reader;
+    std::unique_ptr<Reader> reader;
+};
 
 struct LevelsFinding {
     std::string warning; // Needs a person's approval before writing.
     std::string note;    // Worth showing. Doesn't stop the repair.
+    std::string note_code;
+    uint64_t checked{},total{};
 };
 // Throws when a picture can't be decoded.
 LevelsFinding compare_levels(const Movie& master,std::span<const PictureEdit> edits,const Callbacks& callbacks);

@@ -79,7 +79,7 @@ Outcome capture(Work work) {
 
 patch::Report dispatch(const hotsplice_request_v1& request,const patch::Callbacks& callbacks) {
     uint32_t allowed=0;
-    if (request.operation==HOTSPLICE_VERIFY) allowed=HOTSPLICE_FULL_DECODE;
+    if (request.operation==HOTSPLICE_VERIFY) allowed=HOTSPLICE_FULL_DECODE|HOTSPLICE_ARCHIVE_VERIFY;
     if (request.operation==HOTSPLICE_APPLY || request.operation==HOTSPLICE_SPLICE)
         allowed=HOTSPLICE_FULL_DECODE|HOTSPLICE_ACCEPT_LEVELS;
     if (request.operation==HOTSPLICE_APPLY) allowed|=HOTSPLICE_PLAN_TEXT;
@@ -90,8 +90,20 @@ patch::Report dispatch(const hotsplice_request_v1& request,const patch::Callback
         request.operation==HOTSPLICE_SPLICE_AUDIO) allowed|=HOTSPLICE_DRY_RUN;
     if (request.operation==HOTSPLICE_PLAN_MANY) allowed|=HOTSPLICE_PLAN_TEXT;
     if (request.operation==HOTSPLICE_SPLICE_MANY) allowed|=HOTSPLICE_ACCEPT_LEVELS|HOTSPLICE_FULL_DECODE|HOTSPLICE_DRY_RUN|HOTSPLICE_PLAN_TEXT;
+    if (request.operation==HOTSPLICE_PLAN || request.operation==HOTSPLICE_PLAN_MANY ||
+        request.operation==HOTSPLICE_APPLY || request.operation==HOTSPLICE_SPLICE || request.operation==HOTSPLICE_SPLICE_MANY)
+        allowed|=HOTSPLICE_ALL_LEVELS;
+    if (request.operation==HOTSPLICE_PLAN || request.operation==HOTSPLICE_PLAN_MANY ||
+        request.operation==HOTSPLICE_SPLICE || request.operation==HOTSPLICE_SPLICE_MANY)
+        allowed|=HOTSPLICE_PSE_NOT_TESTED;
     allowed|=HOTSPLICE_DETAILED_PROGRESS;
+    if (request.flags & HOTSPLICE_PICTURE_CHECK && request.operation==HOTSPLICE_SPLICE_AUDIO)
+        invalid("A sound fix leaves every picture as it was, so it has no picture check.");
+    if (request.operation==HOTSPLICE_VERIFY || request.operation==HOTSPLICE_APPLY || request.operation==HOTSPLICE_SPLICE ||
+        request.operation==HOTSPLICE_SPLICE_MANY) allowed|=HOTSPLICE_PICTURE_CHECK;
     if (request.flags & ~allowed) invalid("unsupported operation flags");
+    if (bool(request.flags & HOTSPLICE_PICTURE_CHECK)!=(request.picture_check!=nullptr))
+        invalid("A picture check needs both its flag and a decoder.");
     auto verification=(request.flags & HOTSPLICE_FULL_DECODE)?patch::Verification::FullDecode:
                                                               patch::Verification::SeamDecode;
     switch (request.operation) {
@@ -183,7 +195,7 @@ const char* batch_string(json_object* job,const char* key) {
 }
 
 Outcome batch(const hotsplice_request_v1& request) {
-    if (request.flags & ~(HOTSPLICE_FULL_DECODE | HOTSPLICE_DETAILED_PROGRESS | HOTSPLICE_DRY_RUN))
+    if (request.flags & ~(HOTSPLICE_FULL_DECODE | HOTSPLICE_DETAILED_PROGRESS | HOTSPLICE_DRY_RUN | HOTSPLICE_PICTURE_CHECK | HOTSPLICE_ALL_LEVELS | HOTSPLICE_PSE_NOT_TESTED))
         invalid("unsupported batch flags");
     auto list=parse_list(request.input);
     auto size=json_object_array_length(list.get());
@@ -203,6 +215,7 @@ Outcome batch(const hotsplice_request_v1& request) {
         jobs.push_back(job);
     }
     Outcome outcome;
+    std::string failed_result;
     std::string results="{\"jobs\":[";
     std::string summary;
     size_t completed=0;
@@ -210,6 +223,7 @@ Outcome batch(const hotsplice_request_v1& request) {
         const patch::Callbacks callbacks{request,completed,jobs.size()};
         auto result=capture([&] { return dispatch(jobs[completed],callbacks); });
         if (result.status!=HOTSPLICE_OK) {
+            failed_result=result.report.json;
             outcome=std::move(result);
             break;
         }
@@ -220,6 +234,7 @@ Outcome batch(const hotsplice_request_v1& request) {
     }
     results+="],\"completed\":"+std::to_string(completed);
     if (outcome.status!=HOTSPLICE_OK) results+=",\"failed_index\":"+std::to_string(completed);
+    if (!failed_result.empty()) results+=",\"failed_result\":"+failed_result;
     results+='}';
     outcome.report={std::move(results),std::move(summary)};
     return outcome;
@@ -262,7 +277,10 @@ static int execute(const hotsplice_request_v1* incoming,hotsplice_result_v1* res
             return int(result->status);
         }
         hotsplice_request_v1 normalized{};
-        const auto received=incoming->struct_size>=sizeof normalized ? sizeof normalized : original_size;
+        // Fields were added one at a time. Read the ones that the caller's header had.
+        constexpr auto fade_size=offsetof(hotsplice_request_v1,picture_check);
+        const auto received=incoming->struct_size>=sizeof normalized ? sizeof normalized :
+                            incoming->struct_size>=fade_size ? fade_size : original_size;
         std::memcpy(&normalized,incoming,received);
         const auto* request=&normalized;
         Outcome outcome;

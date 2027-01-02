@@ -11,6 +11,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -93,6 +95,83 @@ std::string color_note(Value picture) {
     return "\n\nColor\n" + std::string(chroma);
 }
 
+// H.264 and H.265 pictures depend on each other, and Hot/Splice compares them without decoding.
+// Returns nothing for any other picture format.
+std::string dependent_encoding(Value picture) {
+    Value unused = nullptr;
+    if (!json_object_object_get_ex(picture, "sample_entry", &unused)) return {};
+    const auto tag = str(picture, "sample_entry");
+    const bool h264 = tag == "avc1";
+    if (!h264 && tag != "hvc1" && tag != "hev1") return {};
+    const auto container = str(picture, "container"), codec = str(picture, "codec"), chroma = str(picture, "chroma");
+    const auto depth = json_object_get_int64(field(picture, "bit_depth", json_type_int));
+    if ((container != "QuickTime MOV" && container != "MP4") || codec != (h264 ? "H.264" : "H.265")
+        || (chroma != "4:2:0" && chroma != "4:2:2" && chroma != "4:4:4") || depth < 8 || depth > (h264 ? 10 : 12)
+        || json_object_get_boolean(field(picture, "alpha", json_type_boolean))) invalid();
+    for (const auto* other : {"cid", "container_bit_depth", "pixel_format"})
+        if (json_object_object_get_ex(picture, other, &unused)) invalid();
+    return std::string(codec) + ", " + std::string(chroma) + ", " + std::to_string(depth) + "-bit";
+}
+
+constexpr std::array d10_formats{"D-10 / IMX 30", "D-10 / IMX 40", "D-10 / IMX 50"};
+constexpr std::array uhd_avc_formats{"AVC-Intra 300", "AVC-Intra 480", "AVC-Intra (XAVC-I 250 Mb/s)"};
+
+// MXF pictures that Hot/Splice compares without decoding. Returns nothing for any other picture format.
+std::string undecoded_mxf(Value picture) {
+    Value unused = nullptr;
+    if (!json_object_object_get_ex(picture, "wrapping", &unused) || !str(picture, "container").starts_with("MXF ")) return {};
+    struct Format { std::string_view codec; std::vector<std::int64_t> depths; std::vector<std::string_view> chromas; };
+    const std::array formats{Format{"MPEG-2", {8}, {"4:2:0", "4:2:2"}}, Format{"AVC-Intra 50", {10}, {"4:2:0"}},
+                             Format{"AVC-Intra 100", {10}, {"4:2:2"}}, Format{"AVC-Intra 200", {10}, {"4:2:2"}},
+                             Format{d10_formats[0], {8}, {"4:2:2"}}, Format{d10_formats[1], {8}, {"4:2:2"}},
+                             Format{d10_formats[2], {8}, {"4:2:2"}},
+                             Format{uhd_avc_formats[0], {10}, {"4:2:2"}}, Format{uhd_avc_formats[1], {10}, {"4:2:2"}},
+                             Format{uhd_avc_formats[2], {10}, {"4:2:2"}},
+                             Format{"JPEG 2000", {8, 10, 12, 16}, {"4:2:0", "4:2:2", "4:4:4", "RGB 4:4:4"}}};
+    const auto format = std::ranges::find(formats, str(picture, "codec"), &Format::codec);
+    if (format == formats.end()) return {};
+    const auto chroma = str(picture, "chroma");
+    const auto depth = json_object_get_int64(field(picture, "bit_depth", json_type_int));
+    if (str(picture, "container") != "MXF OP1a" || std::ranges::find(format->chromas, chroma) == format->chromas.end()
+        || std::ranges::find(format->depths, depth) == format->depths.end()
+        || json_object_get_boolean(field(picture, "alpha", json_type_boolean))) invalid();
+    for (const auto* other : {"cid", "container_bit_depth", "pixel_format", "sample_entry"})
+        if (json_object_object_get_ex(picture, other, &unused)) invalid();
+    return std::string(str(picture, "codec")) + ", " + std::string(chroma) + ", " + std::to_string(depth) + "-bit";
+}
+
+// The decoder that the user chose for the picture check, and where the program is.
+std::string checking_decoder(Value check) {
+    const auto decoder = str(check, "decoder"), version = str(check, "version"), option = str(check, "option");
+    if (version.empty() || version.size() > 64 || !std::ranges::all_of(version, [](char ch) { return ch >= 32 && ch < 127; })) invalid();
+    const auto result = std::string(decoder) + " " + std::string(version);
+    if (decoder == "Apple's decoder" && option == "apple" && json_object_object_length(check) == 3) return result;
+    if (decoder != "FFmpeg" || str(check, "sha256").size() != 64 || json_object_object_length(check) != 4) invalid();
+    return result + "\n" + path(check, "option");
+}
+
+std::string verification_scope(Value body, Value native, const char* adjacent, bool picture_fix=true) {
+    Value picture = nullptr, check = nullptr;
+    const bool checked = json_object_object_get_ex(body, "picture_check", &check);
+    const bool dependent = json_object_object_get_ex(native, "picture", &picture)
+        && (!dependent_encoding(picture).empty() || !undecoded_mxf(picture).empty());
+    if (dependent) {
+        const auto codec = str(picture, "codec");
+        const bool d10 = std::ranges::find(d10_formats, codec) != d10_formats.end();
+        const bool uhd_avc = std::ranges::find(uhd_avc_formats, codec) != uhd_avc_formats.end();
+        if (picture_fix && (d10 || uhd_avc) && (!checked || str(check, "decoder") != "FFmpeg")) invalid();
+        if (d10 && !picture_fix && !checked) return "Picture copied unchanged. Verify the routed and retained sound.";
+    }
+    if (checked && !dependent) invalid();
+    if (checked)
+        return "Every coded picture, its order and its time. " + std::string(str(check, "decoder"))
+            + " also decodes and compares every picture. Play both cuts yourself too.\n\nDecoder\n" + checking_decoder(check);
+    if (dependent)
+        return "Every coded picture, its order and its time. Hot/Splice can't decode " + std::string(str(picture, "codec"))
+            + ", so play both cuts yourself.";
+    return json_object_get_boolean(field(body, "full_decode", json_type_boolean)) ? "Every picture" : adjacent;
+}
+
 std::string mxf_details(Value native) {
     constexpr std::array prores{"ProRes 422 Proxy", "ProRes 422 LT", "ProRes 422", "ProRes 422 HQ", "ProRes 4444", "ProRes 4444 XQ"};
     const auto picture = field(native, "picture", json_type_object);
@@ -102,7 +181,9 @@ std::string mxf_details(Value native) {
              || (container == "MXF OP-Atom" && str(picture, "wrapping") == "clip"))) invalid();
     std::string encoding, color;
     Value unused = nullptr;
-    if (!json_object_object_get_ex(picture, "cid", &unused)) {
+    if (const auto undecoded = undecoded_mxf(picture); !undecoded.empty()) {
+        encoding = undecoded;
+    } else if (!json_object_object_get_ex(picture, "cid", &unused)) {
         if (std::ranges::find(prores, codec) == prores.end()) invalid();
         encoding = codec;
     } else {
@@ -127,6 +208,13 @@ std::string mxf_details(Value native) {
         + color + linked + "\n\nSupport\nCheck the result in your editing system before delivery.";
 }
 
+std::string pse_note(Value native,bool mxf_picture) {
+    Value setting=nullptr;
+    if (!json_object_object_get_ex(native,"pse_not_tested",&setting)) return {};
+    if (!mxf_picture || !json_object_is_type(setting,json_type_boolean) || !json_object_get_boolean(setting)) invalid();
+    return "\n\nPSE\nMark the UK DPP PSE result Not tested. Run PSE on the repaired programme.";
+}
+
 std::string master_warning(Value native) {
     Value warning = nullptr;
     if (!json_object_object_get_ex(native,"master_timecode_warning",&warning)) return {};
@@ -149,11 +237,13 @@ std::string review_many(Value body,Value native) {
     const auto edits=field(native,"edits",json_type_array);
     if (json_object_array_length(edits)<2 || json_object_array_length(edits)>32) invalid();
     auto result="Master\n"+path(field(native,"master",json_type_object),"path");
+    bool picture_fix=false;
     for (size_t i=0;i<json_object_array_length(edits);++i) {
         const auto edit=json_object_array_get_idx(edits,i);
         result+="\n\nFix "+std::to_string(i+1)+" donor\n"+path(field(edit,"donor",json_type_object),"path")+"\n";
         const auto kind=str(edit,"kind");
         if (kind=="picture") {
+            picture_fix=true;
             const auto first=index(edit,"first"),end=index(edit,"end"),source=index(edit,"donor_first");
             result+="Master frames "+inclusive(first,end)+" | Donor frames "+inclusive(source,source+end-first);
         } else if (kind=="audio") {
@@ -176,9 +266,13 @@ std::string review_many(Value body,Value native) {
             }
         } else invalid();
     }
-    return result+"\n\nOutput\n"+path(body,"destination")+"\n\nCLI\n"+path(body,"cli")+master_warning(native)+"\n\nVerify\n"+
-        (json_object_get_boolean(field(body,"full_decode",json_type_boolean)) ? "Every picture" :
-            "Exact media and the picture fixes and their adjacent frames");
+    json_object* container=nullptr;
+    if (json_object_object_get_ex(native,"container",&container)) {
+        if (str(native,"container")!="MXF") invalid();
+        result+=mxf_details(native);
+    }
+    return result+pse_note(native,container && picture_fix)+"\n\nOutput\n"+path(body,"destination")+"\n\nCLI\n"+path(body,"cli")+master_warning(native)+"\n\nVerify\n"+
+        verification_scope(body,native,"Exact media and the picture fixes and their adjacent frames",picture_fix);
 }
 
 struct Review {
@@ -227,12 +321,15 @@ Review review(std::string_view statement) {
         picture_details = mxf_details(native.get());
     } else if (version == 3) {
         const auto picture = field(native.get(), "picture", json_type_object);
-        const auto tag = str(picture, "sample_entry");
+        const auto tag = str(picture, "sample_entry"), container = str(picture, "container");
         const auto depth = json_object_get_int64(field(picture, "bit_depth", json_type_int));
-        if (str(picture, "container") != "QuickTime MOV"
+        const auto dependent = dependent_encoding(picture);
+        if ((container != "QuickTime MOV" && dependent.empty())
             || str(native.get(), "identity_policy") != "preserve_master") invalid();
         std::string encoding;
-        if (tag == "CFHD") {
+        if (!dependent.empty()) {
+            encoding = dependent;
+        } else if (tag == "CFHD") {
             const auto chroma = str(picture, "chroma");
             const bool alpha = json_object_get_boolean(field(picture, "alpha", json_type_boolean));
             Value unused = nullptr;
@@ -260,7 +357,8 @@ Review review(std::string_view statement) {
             if (!(labeled == 12 && (depth == 8 || depth == 10)) && !(labeled == 10 && depth == 12)) invalid();
             label = " (MOV label says " + std::to_string(labeled) + "-bit)";
         }
-        picture_details = "\n\nFormat\nQuickTime MOV, " + encoding + ", " + std::to_string(depth) + "-bit" + label
+        if (dependent.empty()) encoding += ", " + std::to_string(depth) + "-bit";
+        picture_details = "\n\nFormat\n" + std::string(container) + ", " + encoding + label
             + "\n\nIdentity\nPreserve the master movie identity";
         picture_details += color_note(picture);
         Value peak = nullptr;
@@ -275,12 +373,12 @@ Review review(std::string_view statement) {
         + "\n\nDonor\n" + path(field(native.get(), "donor", json_type_object), "path")
         + "\n\nFrames (inclusive)\n" + range
         + picture_details
+        + pse_note(native.get(),version==5)
         + "\n\nAudio\nKeep all master channels"
         + "\n\nOutput\n" + path(body.get(), "destination")
         + "\n\nCLI\n" + path(body.get(), "cli")
         + master_warning(native.get())
-        + "\n\nVerify\n" + (json_object_get_boolean(field(body.get(), "full_decode", json_type_boolean))
-                            ? "Every picture" : "Patch and adjacent pictures"),false};
+        + "\n\nVerify\n" + verification_scope(body.get(), native.get(), "Patch and adjacent pictures"),false};
 }
 } // namespace
 

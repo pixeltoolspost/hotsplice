@@ -99,13 +99,16 @@ def exercise(options):
     for number, edit in enumerate(edits, 1):
         assert f"Fix {number}, {edit['kind']} from {edit['donor']}" in text.splitlines(), text
     assert f"Output {output}" in text.splitlines() and '"' not in text and "\\/" not in text, text
-    # A file name can hold control characters. They must not fake another preview line.
-    hostile = work / "patch\nOutput \x1b[2Jfake.mov"
-    shutil.copyfile(a, hostile)
-    save([{**edits[2], "donor": str(hostile)}, edits[0]])
-    text = run(binary, "splice-many", "--dry-run", master, fixes, output).decode()
-    assert f"Fix 1, picture from {work}/patch\ufffdOutput \ufffd[2Jfake.mov" in text.splitlines() and "\x1b" not in text, text
-    hostile.unlink()
+    if os.name == "nt":
+        print("NOT EXERCISED: preview with control characters in a POSIX filename")
+    else:
+        # A file name can hold control characters. They must not fake another preview line.
+        hostile = work / "patch\nOutput \x1b[2Jfake.mov"
+        shutil.copyfile(a, hostile)
+        save([{**edits[2], "donor": str(hostile)}, edits[0]])
+        text = run(binary, "splice-many", "--dry-run", master, fixes, output).decode()
+        assert f"Fix 1, picture from {work}/patch\ufffdOutput \ufffd[2Jfake.mov" in text.splitlines() and "\x1b" not in text, text
+        hostile.unlink()
 
     # Overlap on the same channel, overlap through a resolved DF position and an invalid later donor.
     for extra, detail in [
@@ -375,7 +378,7 @@ def dnx_with_sound(path, mode, rate, frames, donor, **options):
     raw.unlink()
 
 
-def mixed_dnx_case(binary, work, name, master, donors, wave):
+def mixed_case(binary, work, name, master, donors, wave):
     """Repair two picture ranges and two PCM ranges, then compare with sources read by FFmpeg."""
     manifest, plan, output, bad = (work / f"{name}{suffix}" for suffix in ("-fixes.json", ".json", ".mov", "-bad.mov"))
     rate = Fraction(dnx.probe(master)["streams"][0]["r_frame_rate"])
@@ -425,7 +428,7 @@ def mixed_dnx_case(binary, work, name, master, donors, wave):
         cli(binary, "verify", *flags, plan, target)
     assert receipt["decoded_frames"] == len(video[master])
     assert sha(direct) == sha(output)
-    actual = packets(output, "v:0")
+    actual, sizes = packets(output, "v:0"), [int(packet["size"]) for packet in dnx.probe(output)["packets"]]
     assert [packet["data_hash"] for packet in actual] == repaired(video), name
     assert dnx.native_hashes(output) == repaired(native), name
     assert pcm(output) == sound, name
@@ -436,29 +439,29 @@ def mixed_dnx_case(binary, work, name, master, donors, wave):
 
     # Damage retained and repaired pictures and PCM. Then put valid, unrepaired pictures back.
     data = output.read_bytes()
-    size = int(dnx.probe(output)["packets"][0]["size"])
     audio_at = int(packets(output, "a:0")[0]["pos"])
-    for offset in (int(actual[1]["pos"]) + size // 2, int(actual[3]["pos"]) + size // 2, audio_at, audio_at + 3):
+    for offset in (int(actual[1]["pos"]) + sizes[1] // 2, int(actual[3]["pos"]) + sizes[3] // 2, audio_at, audio_at + 3):
         changed = bytearray(data)
         changed[offset] ^= 1
         bad.write_bytes(changed)
         cli(binary, "verify", plan, bad, status=5)
-    original, old = master.read_bytes(), packets(master, "v:0")
+    original, old = master.read_bytes(), dnx.probe(master)["packets"][5]
     changed = bytearray(data)
-    at, source = int(actual[5]["pos"]), int(old[5]["pos"])
-    changed[at:at + size] = original[source:source + size]
+    at, source = int(actual[5]["pos"]), int(old["pos"])
+    changed[at:at + sizes[5]] = original[source:source + int(old["size"])].ljust(sizes[5], b"\0")[:sizes[5]]
     bad.write_bytes(changed)
     for flags in ([], ["--full-decode"]):
         cli(binary, "verify", *flags, plan, bad, status=5)
 
-    # A DNx MOV has no qualified PCM path as a donor, and one unusable fix stops the whole set.
+    # These MOVs have no qualified PCM path as a donor, and one unusable fix stops the whole set.
     manifest.write_text(json.dumps([fixes[0], {**fixes[1], "donor": str(donors[0])}]), encoding="utf-8")
     refusal = cli(binary, "splice-many", master, manifest, bad.with_name("refused.mov"), status=3)
-    assert "Fix 2" in refusal["message"] and "DNx MOV is unqualified as a PCM donor" in refusal["message"], refusal
+    codec = "CineForm" if picture["codec"].startswith("CineForm") else "DNx"
+    assert "Fix 2" in refusal["message"] and f"{codec} MOV is unqualified as a PCM donor" in refusal["message"], refusal
     assert not bad.with_name("refused.mov").exists() and not list(work.glob(".media-patch-*"))
     for path in (direct, output, bad):
         path.unlink()
-    print("PASS two picture and two PCM fixes on one DNx master", name, picture["codec"],
+    print("PASS two picture and two PCM fixes on one master", name, picture["codec"],
           f"{picture['width']}x{picture['height']}", flush=True)
 
 
@@ -484,7 +487,7 @@ def dnx_cases(binary, work, resolve):
         master, a, b = (work / f"{name}-{part}.mov" for part in ("master", "a", "b"))
         for path, donor in ((master, False), (a, True), (b, True)):
             dnx_with_sound(path, mode, rate, 8, donor, **options)
-        mixed_dnx_case(binary, work, name, master, [a, b], wave)
+        mixed_case(binary, work, name, master, [a, b], wave)
         if name in ("hr-hq", "hr-hqx", "hr-hqx12"):
             kept[name] = master, a
         else:
@@ -507,7 +510,7 @@ def dnx_cases(binary, work, resolve):
             # Shift each donor so frames 1, 5 and 6 come from other pictures of the same export.
             for path in donors:
                 shutil.copyfile(source, path)
-            mixed_dnx_case(binary, work, f"resolve-{name}", source, donors, wave)
+            mixed_case(binary, work, f"resolve-{name}", source, donors, wave)
 
 
 def picture_case(binary, work, name, master, donor):

@@ -8,8 +8,7 @@ authors:
     alias: jbowdach
     affiliation: PixelTools
     website: https://jasonbowdach.com
-version: 0.10.2
-date-released: 2026-12-31
+version: 0.11.0
 license: GPL-3.0-only
 url: https://pixeltoolspost.com/products/hotsplice
 repository-code: https://github.com/pixeltoolspost/hotsplice
